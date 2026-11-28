@@ -276,7 +276,13 @@ _CODEX_SESSION_MODEL_CACHE = {}  # sid -> (path, mtime_ns, size, model)
 
 
 def claude_session_model(sid):
-    """The model this seat's session last ran, from its .jsonl tail."""
+    """The model this seat's session last ran, from its .jsonl tail.
+
+    A working seat writes long stretches with no assistant message (tool results up to
+    358 KB between two model lines, claude-19 2026-11-28), so a fixed 256 KB tail came back
+    empty and the chip went blank (Joe: "even if they have the default, info should show").
+    Read back in doubling windows until a model line is found, and when the file has
+    grown without a new model line, keep the model already known for this session."""
     if not sid:
         return None
     cached = _SESSION_MODEL_CACHE.get(sid)
@@ -287,14 +293,29 @@ def claude_session_model(sid):
         mtime = os.path.getmtime(path)
         if cached and cached[1] == mtime:
             return cached[2]
+        size = os.path.getsize(path)
+        model, window = None, 262144
         with open(path, "rb") as handle:
-            handle.seek(max(0, os.path.getsize(path) - 262144))
-            tail = handle.read().decode("utf-8", "replace")
-        hits = re.findall(r'"model"\s*:\s*"(claude-[^"]+)"', tail)
-        model = hits[-1] if hits else None
+            while True:
+                handle.seek(max(0, size - window))
+                tail = handle.read(min(size, window)).decode("utf-8", "replace")
+                hits = re.findall(r'"model"\s*:\s*"(claude-[^"]+)"', tail)
+                if hits or window >= size or window >= 16 * 1048576:
+                    break
+                window *= 4
+        model = hits[-1] if hits else (cached[2] if cached else None)
         _SESSION_MODEL_CACHE[sid] = (path, mtime, model)
         return model
     except (IndexError, OSError):
+        return cached[2] if cached else None
+
+
+def claude_default_model():
+    """The CLI's configured default ("opus"), for a claude seat whose session shows no model."""
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json")) as handle:
+            return json.load(handle).get("model")
+    except (OSError, ValueError):
         return None
 
 
@@ -3423,6 +3444,9 @@ class Handler(BaseHTTPRequestHandler):
                         found = claude_session_model(agent.get("session-id"))
                         if found:
                             return found
+                        default = claude_default_model()
+                        if default:
+                            return default + " (default)"
                     if kind == "codex":
                         found = codex_session_model(agent.get("session-id"))
                         if found:
