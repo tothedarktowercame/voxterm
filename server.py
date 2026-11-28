@@ -3472,7 +3472,7 @@ class Handler(BaseHTTPRequestHandler):
                 # plain strings, so compare against a formatted cutoff instead.
                 cutoff = time.strftime("%Y-%m-%dT%H:%M:%S",
                                        time.gmtime(time.time() - RECENT_SEC))
-                with urlopen("http://127.0.0.1:7070/api/alpha/invoke/jobs",
+                with urlopen("http://127.0.0.1:7070/api/alpha/invoke/jobs?limit=300",
                              timeout=2.5) as response:
                     jobs = (json.load(response).get("jobs") or [])
 
@@ -3573,7 +3573,12 @@ class Handler(BaseHTTPRequestHandler):
 
                 rows.sort(key=lambda r: r["last-active"], reverse=True)
                 rows.sort(key=lambda r: r["status"] != "invoking")
-                rows = rows[:MAX_ACTIVE]
+                # Every working seat gets a chip; MAX_ACTIVE caps only the rest. With nine
+                # seats working (2026-11-28) the cap of 8 dropped claude-19 and claude-26,
+                # whose jobs had also fallen out of the Agency's default 20-job feed.
+                working = [r for r in rows if r["status"] == "invoking"]
+                rows = working + [r for r in rows if r["status"] != "invoking"][
+                    :max(0, MAX_ACTIVE - len(working))]
 
                 # The agent holding the cursor always gets a chip, whatever its
                 # status. Without this it vanishes between turns: an agent the
