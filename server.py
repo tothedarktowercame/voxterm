@@ -9,6 +9,7 @@ works without it. Binds to loopback by default: reach it from the phone with an
 ssh tunnel (see README), which also satisfies the browser's secure-context
 requirement for getUserMedia without any TLS setup.
 """
+import calendar
 import collections
 import glob
 import json
@@ -3251,7 +3252,11 @@ def _usage_claude_platform():
         # No receipt yet is a measured zero, not an unavailable provider.
         pass
     used = spent / CLAUDE_PLATFORM_MONTHLY_USD * 100.0
+    # The ledger sums by UTC calendar month (the `month` prefix above), so the
+    # allocation starts again at 00:00 UTC on the first of the next month.
+    nxt = (now.tm_year + 1, 1) if now.tm_mon == 12 else (now.tm_year, now.tm_mon + 1)
     return {"plan": "$%.0f credit" % CLAUDE_PLATFORM_MONTHLY_USD,
+            "monthly_resets_at": calendar.timegm((nxt[0], nxt[1], 1, 0, 0, 0)),
             "monthly_spend_usd": round(spent, 4),
             "monthly_limit_usd": CLAUDE_PLATFORM_MONTHLY_USD,
             "monthly_receipts": receipts,
@@ -3313,6 +3318,11 @@ def collect_usage():
                   "lead_resets_at"):
             if k in p:
                 p[k] = _reset_epoch(p[k])
+        # Days until the monthly allocation renews (Joe, 2026-11-29: 80% left
+        # means one thing a day before the reset and another 24 days before).
+        if p.get("monthly_resets_at"):
+            p["monthly_resets_in_days"] = round(
+                max(0.0, p["monthly_resets_at"] - time.time()) / 86400.0, 1)
     data = {"ok": True, "fetched_at": time.time(), "providers": providers}
     with _usage_lock:
         _usage_cache.update(at=time.time(), data=data)

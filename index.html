@@ -1497,13 +1497,16 @@ function renderUsage() {
     }
     const left = Math.max(0, 100 - p.monthly_used_pct);
     const cls = left < 15 ? 'crit' : (left < 35 ? 'warn' : 'n');
-    month.push(`<span class="p">${label} <span class="${cls}">${left.toFixed(1)}%</span></span>`);
+    // Days to the reset sit beside the figure: 80% left reads differently with 1 day or 24 to go.
+    const d = p.monthly_resets_in_days;
+    const days = d == null ? '' : (d >= 10 ? Math.round(d) : Number(d).toFixed(1)) + 'd';
+    month.push(`<span class="p">${label} <span class="${cls}">${left.toFixed(1)}%</span>${days ? ' \u00b7 ' + days : ''}</span>`);
     const bits = [`monthly ${left.toFixed(1)}% left`];
     if (p.monthly_spend_usd != null)
       bits.push(`$${Number(p.monthly_spend_usd).toFixed(2)} / $${Number(p.monthly_limit_usd).toFixed(0)}`);
     if (p.monthly_receipts != null) bits.push(`${p.monthly_receipts} calls`);
     if (p.plan) bits.push(`plan ${p.plan}`);
-    if (p.monthly_resets_at) bits.push('resets ' + new Date(p.monthly_resets_at * 1000).toLocaleString());
+    if (p.monthly_resets_at) bits.push('resets ' + (days ? 'in ' + days + ', ' : '') + new Date(p.monthly_resets_at * 1000).toLocaleString());
     monthRows.push(`${label}: ${bits.join(' \u00b7 ')}`);
   }
   monthlyUsageEl.innerHTML = '<span class="strip">month ' + month.join('') + '</span>' +
