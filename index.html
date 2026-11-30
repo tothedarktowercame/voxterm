@@ -941,6 +941,16 @@ function renderProcs(data) {
     out.push(who + ' \u00b7 ' + esc(tree.cmd) + ' \u00b7 up ' + fmtElapsed(tree.elapsed) + sid + running);
     renderTree(tree, 0, out);
   }
+  for (const b of data.batches || []) {
+    // A batch a seat submitted (coord/batch.sh) and then ended its turn: a systemd user unit, so it is
+    // no child of the seat and the seat rows above cannot show it (Joe, 2026-11-30).
+    const tok = b.tokens != null ? ' \u00b7 ' + b.tokens + ' cpu tokens' : '';
+    out.push('<span class="who">' + esc(b.seat || '?') + '</span> \u00b7 batch <span class="hot">'
+             + esc(b.name) + '</span> \u00b7 ' + esc(b.job) + tok
+             + (b.elapsed != null ? ' \u00b7 running ' + fmtElapsed(b.elapsed) : '')
+             + ' (runs between turns; bells the seat when done)');
+    if (b.tree) renderTree(b.tree, 0, out);
+  }
   procs.innerHTML = out.join('\n');
 }
 function refreshProcs() {

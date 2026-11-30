@@ -1975,7 +1975,54 @@ def agency_procs():
             tree["likely-agent"] = ((owner_of_session(sid) if sid else None)
                                     or likely_owner(c["start"]))
             unmatched.append(tree)
-    return {"ok": True, "jvm": jvm, "agents": rows, "unmatched": unmatched}
+    batches = []
+    for b in _batch_units():
+        tree = subtree(b["pid"], 0, [14]) if b["pid"] in procs else None
+        batches.append(dict(b, tree=tree))
+    return {"ok": True, "jvm": jvm, "agents": rows, "unmatched": unmatched,
+            "batches": batches}
+
+
+def _batch_units():
+    """Running `batch-NAME` systemd user units (claude-16's coord/batch.sh). A seat submits heavy work
+    as one of these and ends its turn, so the work has the user manager, not the Agency JVM, as its
+    parent and never appeared in the seat tree (Joe, 2026-11-30: "there's a whole section at the bottom
+    of the page called Agent Runs and System Status"). Seat and token count come from the unit's
+    runner file /tmp/batch-NAME.run.sh, which batch.sh writes."""
+    try:
+        out = subprocess.run(["systemctl", "--user", "list-units", "batch-*.service", "--state=running",
+                              "--no-legend", "--plain"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.splitlines():
+        unit = line.split()[0] if line.split() else ""
+        if not unit.startswith("batch-"):
+            continue
+        name = unit[len("batch-"):].removesuffix(".service")
+        try:
+            show = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MainPID",
+                                   "-p", "ActiveEnterTimestampMonotonic"],
+                                  capture_output=True, text=True, timeout=3).stdout
+            props = dict(l.split("=", 1) for l in show.splitlines() if "=" in l)
+            pid = int(props.get("MainPID") or 0)
+            since = int(props.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
+            elapsed = int(time.clock_gettime(time.CLOCK_MONOTONIC) - since) if since else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pid, elapsed = 0, None
+        seat, tokens, job = "", None, ""
+        try:
+            run = open("/tmp/batch-%s.run.sh" % name, encoding="utf-8").read()
+            m = re.search(r"--to '([^']*)'", run)
+            seat = m.group(1) if m else ""
+            m = re.search(r"heavy\.py (\d+) (\S+)", run)
+            if m:
+                tokens, job = int(m.group(1)), os.path.basename(m.group(2))
+        except OSError:
+            pass
+        rows.append({"name": name, "seat": seat, "tokens": tokens, "job": job,
+                     "pid": pid, "elapsed": elapsed})
+    return rows
 
 
 # --- backlog: what is QUEUED and what NEEDS JOE, not just what is running.
