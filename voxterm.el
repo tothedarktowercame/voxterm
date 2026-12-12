@@ -818,6 +818,47 @@ what the voxterm page's \"voice conversation\" toggle calls.  Returns
     (voxterm-toggle-speaking))
   (voxterm-speech-state))
 
+;; The mic: one agent's replies are spoken and every other buffer stays silent,
+;; wherever the cursor goes.  Joe, 2026-12-12: "a microphone that I can toggle on
+;; so that all the other agents aren't talking and overtaking this conversation".
+;; The voice conversation follows the cursor; the mic stays with one buffer.
+(defvar voxterm--before-mic nil
+  "What was spoken before an agent was given the mic, to restore on release.
+A list (SPEAK-STREAM ONLY-BUFFER GIST-ONLY), or nil when nobody holds the mic.")
+
+;;;###autoload
+(defun voxterm-give-mic (&optional buffer-name)
+  "Speak only BUFFER-NAME's replies (their Gist); with nil, take the mic back.
+Taking it back restores what was being spoken before it was given.  Giving
+it to a second buffer moves it; the settings to restore stay the first
+ones.  Signals when BUFFER-NAME is not a live buffer, changing nothing.
+Returns `voxterm-speech-state'."
+  (interactive
+   (list (unless (stringp voxterm-speak-only-buffer) (buffer-name))))
+  (cond
+   (buffer-name
+    (unless (get-buffer buffer-name)
+      (error "voxterm: no buffer %s to give the mic to" buffer-name))
+    (unless voxterm--before-mic
+      (setq voxterm--before-mic
+            (list voxterm-speak-stream voxterm-speak-only-buffer voxterm-gist-only)))
+    (setq voxterm-speak-only-buffer buffer-name voxterm-gist-only t)
+    (unless voxterm-speak-stream (voxterm-toggle-speaking)))
+   (voxterm--before-mic
+    (pcase-let ((`(,stream ,only ,gist) voxterm--before-mic))
+      (setq voxterm-speak-only-buffer only voxterm-gist-only gist
+            voxterm--before-mic nil)
+      (unless (eq (and voxterm-speak-stream t) (and stream t))
+        (voxterm-toggle-speaking))))
+   ((stringp voxterm-speak-only-buffer)
+    ;; Set by hand, with nothing recorded to go back to: every buffer speaks.
+    (setq voxterm-speak-only-buffer nil)))
+  (when (called-interactively-p 'interactive)
+    (message (if (stringp voxterm-speak-only-buffer)
+                 (format "voxterm: %s has the mic" voxterm-speak-only-buffer)
+               "voxterm: nobody has the mic")))
+  (voxterm-speech-state))
+
 (defun voxterm-speech-state ()
   "Plist describing what voxterm speaks, for the page's toggle."
   (list :speaking (and voxterm-speak-stream t)

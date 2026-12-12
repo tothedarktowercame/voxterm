@@ -209,6 +209,12 @@
               touch-action: manipulation; }
   .new-kind:disabled { opacity: .55; cursor: wait; }
   .ag .st { font-size: 11px; margin-left: 6px; opacity: .75; }
+  /* The mic on a chip: dim until that agent holds it. Only the holder's replies
+     are spoken. A span, not a button: the chip is itself a button. */
+  .ag .mic { margin-left: 7px; padding: 0 3px; border-radius: 999px; opacity: .3;
+             filter: grayscale(1); }
+  .ag .mic.on { opacity: 1; filter: none; background: #4a1d1d; box-shadow: 0 0 0 1px #ff7b6b; }
+  .ag.has-mic { border-color: #ff7b6b; }
   #status { font-size: 12.5px; color: var(--dim); min-height: 18px; margin-bottom: 4px; }
 </style>
 </head>
@@ -630,6 +636,28 @@ async function chooseAgent(agent, mode, button) {
   }
 }
 
+// Give one agent the mic: only its replies are spoken, wherever the cursor is.
+// Tapping the lit mic takes it back, and speech returns to what it was before.
+async function giveMic(agent) {
+  try {
+    const response = await fetch('mic', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent })
+    });
+    const result = await response.json();
+    if (!result.ok) setStatus('mic unchanged: ' + (result.reason || 'failed'));
+    else if (result.mic) {
+      $('#speakagent').checked = true;
+      setStatus(result.mic + ' has the mic — other agents are not spoken');
+    } else setStatus('mic released');
+  } catch (err) {
+    setStatus('mic unchanged: ' + err.message);
+  } finally {
+    refreshAgents();
+    syncVoiceConversation();
+  }
+}
+
 let creatingAgent = false;
 let runtimeChoices = null;
 
@@ -771,6 +799,7 @@ function renderAgentSnapshots() {
 function renderAgents(rows, target) {
   agents.replaceChildren();
   const here = target && target.agent;
+  const micHolder = target && target.mic;
   for (const row of rows) {
     const el = document.createElement('button');
     el.type = 'button';
@@ -787,7 +816,8 @@ function renderAgents(rows, target) {
                         + (background ? ' background' : '')
                         + (quiet ? ' quiet' : '')
                         + (isTarget ? ' target' : '')
-                        + (isPinned ? ' pinned' : '');
+                        + (isPinned ? ' pinned' : '')
+                        + (row.id === micHolder ? ' has-mic' : '');
     el.textContent = row.id;
     // Only label what the colour cannot say. Grey already means "was working
     // recently", so spelling it out costs a word and adds nothing; pinned and
@@ -811,6 +841,18 @@ function renderAgents(rows, target) {
       el.appendChild(st);
     }
     if (isTarget && target.buffer) el.title = target.buffer;
+    const mic = document.createElement('span');
+    const hasMic = row.id === micHolder;
+    mic.className = 'mic' + (hasMic ? ' on' : '');
+    mic.textContent = '\u{1F3A4}';
+    mic.setAttribute('role', 'button');
+    mic.title = hasMic ? 'take the mic back from ' + row.id
+                       : 'speak only ' + row.id + "'s replies";
+    mic.addEventListener('click', e => {
+      e.stopPropagation();
+      giveMic(hasMic ? null : row.id);
+    });
+    el.appendChild(mic);
     el.addEventListener('click', () => (isPinned ? chooseAgent(null, 'pin', el)
                                        : isTarget ? chooseAgent(row.id, 'pin', el)
                                        : chooseAgent(row.id, 'focus', el)));

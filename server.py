@@ -1190,8 +1190,10 @@ def current_target():
     if SINK != "emacs":
         return None
     expr = ('(progn (unless (fboundp (quote voxterm-target-name)) (load %s t t))'
-            ' (format "%%s|%%s" (voxterm-target-name)'
-            ' (if (voxterm-target-pinned-p) "pinned" "focus")))'
+            ' (format "%%s|%%s|%%s" (voxterm-target-name)'
+            ' (if (voxterm-target-pinned-p) "pinned" "focus")'
+            ' (if (and (boundp (quote voxterm-speak-stream)) voxterm-speak-stream'
+            ' (stringp voxterm-speak-only-buffer)) voxterm-speak-only-buffer "")))'
             % elisp_string(ELISP))
     try:
         p = subprocess.run(["emacsclient", "-s", EMACS_SOCKET, "-e", expr],
@@ -1201,17 +1203,83 @@ def current_target():
         raw = p.stdout.strip().strip('"')
     except Exception:
         return None
-    name, _, mode = raw.partition("|")
+    name, _, rest = raw.partition("|")
+    mode, _, only = rest.partition("|")
+    # The mic is reported even when there is no dictation target: who is being
+    # spoken does not depend on where the cursor is.
+    mic = agent_of_buffer(only)
     if not name or name.startswith("nil"):
-        return None
-    # "*claude-repl:claude-7*" -> "claude-7"; the fallback form carries a trailing
-    # explanation and no agent, so it yields a buffer with no id, which is honest.
-    agent = None
-    core = name.strip("*")
-    if name.startswith("*") and ":" in core and " " not in core:
-        agent = core.split(":")[-1].strip("*")
+        return {"buffer": None, "agent": None, "pinned": False, "mic": mic} if mic else None
+    agent = agent_of_buffer(name)
     note_target(agent)
-    return {"buffer": name, "agent": agent, "pinned": mode == "pinned"}
+    return {"buffer": name, "agent": agent, "pinned": mode == "pinned", "mic": mic}
+
+
+def agent_of_buffer(name):
+    """ "*claude-repl:claude-7*" -> "claude-7"; None for anything else.
+
+    The target's fallback form carries a trailing explanation and no agent, so
+    it yields no id, which is honest."""
+    core = (name or "").strip("*")
+    if name and name.startswith("*") and ":" in core and " " not in core:
+        return core.split(":")[-1].strip("*")
+    return None
+
+
+def agent_buffer(agent):
+    """(buffer name, None) for a registered AGENT's REPL, or (None, reason).
+
+    Agency supplies the runtime type; whether the buffer exists is for Emacs."""
+    if not isinstance(agent, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", agent):
+        return None, "invalid agent id"
+    try:
+        with urlopen("http://127.0.0.1:7070/api/alpha/agents/" + agent,
+                     timeout=2.5) as response:
+            record = json.load(response)
+        info = record.get("agent") or {}
+        if not record.get("ok") or (info.get("id") or {}).get("id/value") != agent:
+            return None, "agent is not registered"
+        runtime = info.get("type")
+    except Exception as e:
+        return None, "could not resolve agent: %s" % e
+    prefix = {"claude": "claude-repl", "codex": "codex-repl",
+              "zai": "zai-repl", "kimi": "kimi-repl"}.get(runtime)
+    if not prefix:
+        return None, "agent type %r has no Emacs buffer mapping" % runtime
+    return "*%s:%s*" % (prefix, agent), None
+
+
+def give_mic(agent):
+    """Speak only AGENT's replies, or take the mic back for None.
+
+    The decision lives in Emacs (`voxterm-give-mic'); this resolves the buffer,
+    asks, and reads back who holds the mic. A failure changes nothing and is
+    returned as data."""
+    if SINK != "emacs":
+        return {"ok": False, "reason": "speech is decided in Emacs; sink is %s" % SINK}
+    buffer_name = None
+    if agent is not None:
+        buffer_name, reason = agent_buffer(agent)
+        if not buffer_name:
+            return {"ok": False, "reason": reason}
+    # Load when the function is missing: an Emacs holding an older voxterm.el.
+    expr = ('(progn (unless (fboundp (quote voxterm-give-mic)) (load %s t t))'
+            ' (let ((s (voxterm-give-mic %s))) (or (plist-get s :only) "")))'
+            % (elisp_string(ELISP),
+               elisp_string(buffer_name) if buffer_name else "nil"))
+    try:
+        p = subprocess.run(["emacsclient", "-s", EMACS_SOCKET, "-e", expr],
+                           capture_output=True, text=True, timeout=3)
+    except Exception as e:
+        return {"ok": False, "reason": "Emacs mic request failed: %s" % e}
+    if p.returncode != 0:
+        return {"ok": False,
+                "reason": (p.stderr or p.stdout or "Emacs rejected the mic")[-300:].strip()}
+    holder = agent_of_buffer(p.stdout.strip().strip('"'))
+    if holder != agent:
+        return {"ok": False, "mic": holder,
+                "reason": "Emacs did not confirm the mic"}
+    return {"ok": True, "mic": holder}
 
 
 def set_target(agent, mode="pin"):
@@ -1234,25 +1302,9 @@ def set_target(agent, mode="pin"):
         expr = ('(progn (unless (fboundp (quote voxterm-unpin)) (load %s t t))'
                 ' (voxterm-unpin))' % elisp_string(ELISP))
     else:
-        if not isinstance(agent, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", agent):
-            return {"ok": False, "reason": "invalid agent id"}
-        try:
-            with urlopen("http://127.0.0.1:7070/api/alpha/agents/" + agent,
-                         timeout=2.5) as response:
-                record = json.load(response)
-            info = record.get("agent") or {}
-            if not record.get("ok") or (info.get("id") or {}).get("id/value") != agent:
-                return {"ok": False, "reason": "agent is not registered"}
-            runtime = info.get("type")
-        except Exception as e:
-            return {"ok": False, "reason": "could not resolve agent: %s" % e}
-        prefixes = {"claude": "claude-repl", "codex": "codex-repl",
-                    "zai": "zai-repl", "kimi": "kimi-repl"}
-        prefix = prefixes.get(runtime)
-        if not prefix:
-            return {"ok": False,
-                    "reason": "agent type %r has no Emacs buffer mapping" % runtime}
-        buffer_name = "*%s:%s*" % (prefix, agent)
+        buffer_name, reason = agent_buffer(agent)
+        if not buffer_name:
+            return {"ok": False, "reason": reason}
         command = "voxterm-focus" if mode == "focus" else "voxterm-pin"
         expr = ('(progn (unless (fboundp (quote %s)) (load %s t t))'
                 ' (%s %s))' % (command, elisp_string(ELISP),
@@ -3642,12 +3694,14 @@ class Handler(BaseHTTPRequestHandler):
                 # operator is talking to reads "idle" the moment it stops replying,
                 # and its turns raise no job to be recent about (2026-08-29).
                 target = current_target()
-                if target and target.get("agent"):
-                    if not any(r["id"] == target["agent"] for r in rows):
-                        rows.insert(0, {"id": target["agent"],
-                                        "type": (by_id.get(target["agent"]) or {}).get("type"),
+                # So does the agent holding the mic: its chip is the only place
+                # to take the mic back.
+                for held in ((target or {}).get("mic"), (target or {}).get("agent")):
+                    if held and not any(r["id"] == held for r in rows):
+                        rows.insert(0, {"id": held,
+                                        "type": (by_id.get(held) or {}).get("type"),
                                         "status": "idle", "last-active": "",
-                                        "model": model_of(target["agent"])})
+                                        "model": model_of(held)})
                 self._send(200, json.dumps({"ok": True, "agents": rows,
                                             "target": target}),
                            "application/json")
@@ -3738,7 +3792,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path not in ("/transcribe", "/route", "/bug-report", "/speak", "/say",
                                "/commentate", "/preview", "/target",
-                               "/speech", "/agency/new", "/mic-toggle"):
+                               "/speech", "/agency/new", "/mic-toggle", "/mic"):
             self._send(404, "not found", "text/plain")
             return
 
@@ -3805,6 +3859,18 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"ok": False, "reason": "JSON object needs on: true|false"}
                 else:
                     result = speech_state(payload["on"])
+            except Exception as e:
+                result = {"ok": False, "reason": "invalid request: %s" % e}
+            self._send(200, json.dumps(result), "application/json")
+            return
+
+        if parsed.path == "/mic":
+            try:
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict) or "agent" not in payload:
+                    result = {"ok": False, "reason": "JSON object needs agent: id|null"}
+                else:
+                    result = give_mic(payload.get("agent"))
             except Exception as e:
                 result = {"ok": False, "reason": "invalid request: %s" % e}
             self._send(200, json.dumps(result), "application/json")
