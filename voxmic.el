@@ -84,6 +84,17 @@ Ghost-text previews are shown only for \"emacs\"."
 Raise it if room noise opens segments; lower it if first syllables are lost."
   :type 'number)
 
+(defcustom voxmic-wake-words
+  '("emacs" "e max" "emax" "imacs" "e-max" "e macs" "e-macs")
+  "Words that open a spoken command (voxterm-commands.el on Zone).
+A segment that starts with one, and is at most `voxmic-command-max-words'
+long, is sent at once instead of joining the dictation buffer."
+  :type '(repeat string))
+
+(defcustom voxmic-command-max-words 9
+  "Longest segment, wake word included, sent as a command."
+  :type 'integer)
+
 (defcustom voxmic-labels
   '((off . "Mic") (calibrating . "[CAL]") (listening . "[LIVE]")
     (pending . "[LIVE+]") (failed . "Mic!") (failed-listening . "[LIVE!]"))
@@ -372,9 +383,36 @@ otherwise the failure is reported under NAME."
 Parakeet renders a clipped \"rocket\" this way: on 2026-12-20 two of
 Joe's three rockets came back as \"Rock.\" and went into the buffer.")
 
+(defun voxmic--command-p (text)
+  "Non-nil if segment TEXT starts with a wake word and is short."
+  (let ((norm (downcase (replace-regexp-in-string "[^[:alnum:]' -]" " " text))))
+    (and (<= (voxmic--words norm) voxmic-command-max-words)
+         (seq-some (lambda (w) (string-prefix-p (concat w " ") (concat (string-trim norm) " ")))
+                   voxmic-wake-words))))
+
+(defun voxmic--command (text)
+  "Send command TEXT now, unsubmitted; Zone's voxterm-commands.el runs it.
+If Zone does not recognise a command there, the words land as text
+in the input line, not sent."
+  (voxmic--log "command: %s" text)
+  (voxmic--http
+   "command" "route" "application/json"
+   (voxmic--json-body `((text . ,text) (sink . ,voxmic-sink) (submit . :json-false)))
+   (lambda (reply)
+     (if (eq (gethash "ok" reply) t)
+         (voxmic--say "%s" (or (gethash "detail" reply) "command sent"))
+       (voxmic--error "command: %s" (gethash "detail" reply))))))
+
 (defun voxmic--heard (text)
-  "Apply the page's rules to segment TEXT: buffer it, drop it, or send."
+  "Apply the page's rules to segment TEXT: run it as a command, buffer
+it, drop it, or send."
   (setq text (string-trim (or text "")))
+  (if (and (equal voxmic-sink "emacs") (voxmic--command-p text))
+      (voxmic--command text)
+    (voxmic--heard-dictation text)))
+
+(defun voxmic--heard-dictation (text)
+  "Apply the page's rules to dictation segment TEXT."
   (let ((trigger (or (voxmic--find-trigger text)
                      ;; Not in the page's list: bare "rock" is a real word, so
                      ;; it counts only as a whole segment with text waiting.
