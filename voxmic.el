@@ -307,10 +307,21 @@ if non-nil, gets a message string; otherwise the failure is reported."
     (voxmic--log "retracted a short idle buffer: %s" voxmic--pending)
     (voxmic--set-pending "")))
 
+(defconst voxmic--bare-rock-re "\\`\\(?:rock[[:space:].,!?]*\\)+\\'"
+  "A segment that is only \"Rock.\" (once or more).
+Parakeet renders a clipped \"rocket\" this way: on 2026-12-20 two of
+Joe's three rockets came back as \"Rock.\" and went into the buffer.")
+
 (defun voxmic--heard (text)
   "Apply the page's rules to segment TEXT: buffer it, drop it, or send."
   (setq text (string-trim (or text "")))
-  (let ((trigger (voxmic--find-trigger text)))
+  (let ((trigger (or (voxmic--find-trigger text)
+                     ;; Not in the page's list: bare "rock" is a real word, so
+                     ;; it counts only as a whole segment with text waiting.
+                     (and (not (string-empty-p voxmic--pending))
+                          (let ((case-fold-search t))
+                            (string-match-p voxmic--bare-rock-re text))
+                          (cons 0 (length text))))))
     (cond
      ((or (string-empty-p text)
           (let ((case-fold-search t)) (string-match-p voxmic--junk-re text)))
