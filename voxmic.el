@@ -1,24 +1,33 @@
-;;; voxmic.el --- Voxterm's microphone inside Android Emacs  -*- lexical-binding: t -*-
+;;; voxmic.el --- Voxterm's always-listening mode inside Android Emacs  -*- lexical-binding: t -*-
 
-;; A toggle microphone for Emacs on Android.  The first press starts
-;; recording, the second stops it; the recording is sent to the Voxterm
-;; server on Zone, which transcribes it (POST /transcribe) and routes the
-;; text the same way the browser page does (POST /route, sink "emacs"
-;; puts it into Zone's Emacs through `voxterm-insert').  It runs beside
-;; tt-mirror, not over it.
+;; The Mic button in the extra-keys row turns always-listening on and off,
+;; like the 🚀 button on the Voxterm page.  While it is on:
 ;;
-;; Pieces:
-;; - `voxmic-program': the AAudio recorder built from android/voxrec.c.
-;;   Emacs runs it as an ordinary subprocess and stops it with SIGINT.
-;; - `voxmic-curl-program': curl, from Termux (Emacs shares its uid),
-;;   reading the Voxterm basic-auth login from `voxmic-netrc-file'.
-;; - An extra-keys button (see `voxmic-extra-keys-setup'), labelled
-;;   "Mic", "[REC]" while recording, "Mic.." while sending and "Mic!"
-;;   after a failure (details in *voxmic*).
+;; - android/voxrec.c, run as a subprocess (`voxrec --vad DIR'), calibrates
+;;   the noise floor for about a second (stay quiet), then writes each
+;;   stretch of speech to a WAV file and names it on its output;
+;; - each segment is sent, strictly in order, to Voxterm's POST /transcribe
+;;   on Zone and appended to a pending buffer, which is mirrored into Zone's
+;;   Emacs as ghost text (POST /preview);
+;; - saying "rocket" sends everything before it (POST /route, as the page
+;;   does) and starts a new buffer with anything after it.
 ;;
-;; Android silences the microphone while Emacs is in the background, so
-;; keep Emacs in front while talking.  The recorder reports the silenced
-;; (zero) frames, and voxmic warns when most of a recording was silent.
+;; The rules for what is kept follow the page (index.html) and its dated
+;; reasons: whisper's stock near-silence phrases are dropped, a one-word
+;; segment that would open a paragraph is dropped, a buffer of at most 4
+;; words left for 45 s is retracted, and a segment with too little speech
+;; in it (5 frames, or 3 when text is waiting) is not sent at all.
+;;
+;; Turning the mic off sends the segment in progress for transcription; the
+;; pending buffer stays.  `voxmic-send-pending' sends it without saying
+;; rocket, `voxmic-retract' drops it.
+;;
+;; Android silences the microphone while Emacs is in the background, and
+;; the screen turning off puts Emacs in the background.
+;;
+;; Button labels: Mic (off), [CAL] (calibrating), [LIVE] (listening),
+;; [LIVE+] (listening, text buffered), Mic! / [LIVE!] after a failure.
+;; Everything is logged in *voxmic*.
 
 ;;; Code:
 
@@ -29,7 +38,7 @@
 (require 'url-util)
 
 (defgroup voxmic nil
-  "Record in Android Emacs and transcribe through Voxterm."
+  "Always-listening dictation in Android Emacs through Voxterm."
   :group 'convenience
   :prefix "voxmic-")
 
@@ -54,35 +63,62 @@
   :type '(choice file (const nil)))
 
 (defcustom voxmic-model "small.en"
-  "Voxterm transcription model (the browser page's default)."
+  "Voxterm transcription model (the page's default)."
   :type 'string)
 
 (defcustom voxmic-sink "emacs"
-  "Where the text goes.
-A string is a Voxterm sink (\"emacs\", \"tmux\" or \"none\"), routed by
-the server just as the browser page routes it.  The symbol `local'
-inserts the text at point in this Emacs instead."
-  :type '(choice string (const local)))
+  "Voxterm sink for sent text: \"emacs\", \"tmux\" or \"none\".
+Ghost-text previews are shown only for \"emacs\"."
+  :type 'string)
 
 (defcustom voxmic-submit t
-  "Non-nil means the routed text is submitted (RET), as on the browser page."
+  "Non-nil means sent text is submitted (RET), as on the page."
   :type 'boolean)
 
-(defcustom voxmic-max-seconds 120
-  "The recorder stops by itself after this many seconds."
+(defcustom voxmic-sensitivity 3.5
+  "Speech threshold as a multiple of the calibrated noise floor (page: 3.5).
+Raise it if room noise opens segments; lower it if first syllables are lost."
   :type 'number)
 
 (defcustom voxmic-labels
-  '((idle . "Mic") (recording . "[REC]") (sending . "Mic..") (failed . "Mic!"))
-  "Extra-keys button label for each state.
-`sending' lasts from the end of a recording until the text is
-delivered; `failed' stays until the next recording starts, and the
-*voxmic* buffer says what went wrong."
+  '((off . "Mic") (calibrating . "[CAL]") (listening . "[LIVE]")
+    (pending . "[LIVE+]") (failed . "Mic!") (failed-listening . "[LIVE!]"))
+  "Extra-keys button label for each state."
   :type '(alist :key-type symbol :value-type string))
+
+;; From index.html, with the page's reasons there.
+(defconst voxmic--min-speech-frames 5)
+(defconst voxmic--min-speech-frames-pending 3)
+(defconst voxmic--retract-max-words 4)
+(defconst voxmic--retract-idle-seconds 45)
+
+(defconst voxmic--trigger-words
+  "rocket+s?\\|rock[[:space:]]?it\\|rock[[:space:]]?et\\|rocked\\|rockit"
+  "\"rocket\" as whisper renders it, homophones included (page: TRIGGER).")
+
+(defconst voxmic--junk-re
+  (concat "\\`\\(?:thank you\\.?\\|thank\\(?:s\\| you\\) for watching[.!?]?"
+          "\\|you\\(?:[[:space:].,!?]+you\\)*[.!?]?\\|bye\\.?\\|\\.\\|,\\)\\'")
+  "Whisper's stock near-silence phrases (page: JUNK).")
+
+(defconst voxmic--keep-caps
+  '("I" "I'm" "I'll" "I've" "I'd" "Claude" "Codex" "Opus" "Sonnet" "Haiku"
+    "Fable" "Zai" "GLM" "Kimi" "Emacs" "Lean" "Joe" "Rob" "Clojure" "Elisp"
+    "English" "Chinese")
+  "Words a chunk join does not lower-case (page: KEEP_CAPS).")
 
 (defvar voxmic--process nil "The running recorder, if any.")
 (defvar voxmic--button nil "The (LABEL . KEYS) cell in `extra-keys-buttons'.")
-(defvar voxmic--started nil "When the current recording started.")
+(defvar voxmic--state 'off "One of off, calibrating, listening.")
+(defvar voxmic--failed nil "Non-nil after a failure, until the next toggle.")
+(defvar voxmic--pending "" "Text buffered since the last send.")
+(defvar voxmic--pending-at 0 "When `voxmic--pending' last changed.")
+(defvar voxmic--queue nil "Segments (FILE . SPEECH-FRAMES) waiting, oldest first.")
+(defvar voxmic--busy nil "Non-nil while a segment is being transcribed.")
+(defvar voxmic--gap nil "Non-nil if a segment in the pending buffer failed to transcribe.")
+(defvar voxmic--retract-timer nil)
+
+;;;; Log, errors, label
 
 (defun voxmic--log (fmt &rest args)
   "Log FMT with ARGS to the *voxmic* buffer and return the string."
@@ -92,205 +128,325 @@ delivered; `failed' stays until the next recording starts, and the
       (insert (format-time-string "%H:%M:%S ") s "\n"))
     s))
 
+(defun voxmic--update-label ()
+  "Show the current state on the extra-keys button."
+  (when voxmic--button
+    (let ((state (cond ((and voxmic--failed (eq voxmic--state 'off)) 'failed)
+                       (voxmic--failed 'failed-listening)
+                       ((eq voxmic--state 'listening)
+                        (if (string-empty-p voxmic--pending) 'listening 'pending))
+                       (t voxmic--state))))
+      (setcar voxmic--button (or (cdr (assq state voxmic-labels)) "Mic"))
+      (force-mode-line-update t))))
+
 (defun voxmic--error (fmt &rest args)
-  "Report an error loudly: echo area and the *voxmic* log."
+  "Report an error loudly: label, echo area and the *voxmic* log."
   (let ((s (apply #'voxmic--log (concat "ERROR " fmt) args)))
-    (voxmic--set-label 'failed)
+    (setq voxmic--failed t)
+    (voxmic--update-label)
     (message "voxmic: %s" s)
     (ding)))
 
-(defun voxmic--set-label (state)
-  "Show STATE (a key of `voxmic-labels') on the extra-keys button."
-  (when voxmic--button
-    (setcar voxmic--button (or (cdr (assq state voxmic-labels)) "Mic"))
-    (force-mode-line-update t)))
+(defun voxmic--say (fmt &rest args)
+  "Log FMT with ARGS and echo it."
+  (message "voxmic: %s" (apply #'voxmic--log fmt args)))
 
-(defun voxmic-recording-p ()
-  "Return non-nil while recording."
+;;;; Text rules (ports of the page's)
+
+(defun voxmic--find-trigger (text)
+  "Return (START . END) of the last trigger word in TEXT, or nil."
+  (let ((case-fold-search t) (re (concat "\\b\\(?:" voxmic--trigger-words "\\)\\b"))
+        (pos 0) last)
+    (while (string-match re text pos)
+      (setq last (cons (match-beginning 0) (match-end 0))
+            pos (match-end 0)))
+    last))
+
+(defun voxmic--strip-trailing-triggers (text)
+  "Remove repeated trigger words from the end of TEXT."
+  (let ((case-fold-search t))
+    (replace-regexp-in-string
+     (concat "\\(?:[[:space:].,!?;:]*\\b\\(?:" voxmic--trigger-words
+             "\\)\\b[[:space:].,!?;:]*\\)+\\'")
+     "" text t t)))
+
+(defun voxmic--join (prev next)
+  "Join chunk NEXT onto PREV as the page's joinChunk does.
+Whisper ends each chunk with a stop and capitalises the next; one stop
+is removed and the next word lowered unless it is a name."
+  (setq prev (string-trim-right prev) next (string-trim-left next))
+  (if (or (string-empty-p prev) (string-empty-p next))
+      (if (string-empty-p prev) next prev)
+    (when (string-match-p "\\(?:\\`\\|[^.]\\)\\.\\'" prev)
+      (setq prev (substring prev 0 -1))
+      (let ((case-fold-search nil))
+        (when (and (string-match "\\`[A-Za-z']+" next)
+                   (let ((w (match-string 0 next)))
+                     (and (not (member w voxmic--keep-caps))
+                          (string-match-p "\\`[A-Z][^A-Z]*\\'" w))))
+          (setq next (concat (downcase (substring next 0 1)) (substring next 1))))))
+    (concat prev " " next)))
+
+(defun voxmic--words (text)
+  (length (split-string text nil t)))
+
+;;;; Server calls
+
+(defun voxmic--curl (name args stdin callback &optional on-fail)
+  "Run curl with ARGS asynchronously; feed STDIN (a string) if non-nil.
+CALLBACK gets the parsed JSON reply on HTTP success.  On failure ON-FAIL,
+if non-nil, gets a message string; otherwise the failure is reported."
+  (let* ((buf (generate-new-buffer (format " *voxmic-%s*" name)))
+         (fail (lambda (msg)
+                 (if on-fail (funcall on-fail msg)
+                   (voxmic--error "%s: %s" name msg))))
+         (proc
+          (condition-case err
+              (make-process
+               :name (concat "voxmic-" name) :buffer buf :noquery t
+               :connection-type 'pipe :coding 'utf-8
+               :command (append (list voxmic-curl-program "-sS" "--fail-with-body"
+                                      "--max-time" "60")
+                                (and voxmic-netrc-file (file-exists-p voxmic-netrc-file)
+                                     (list "--netrc-file" voxmic-netrc-file))
+                                args)
+               :sentinel
+               (lambda (p _e)
+                 (unless (process-live-p p)
+                   (let ((out (with-current-buffer (process-buffer p) (buffer-string)))
+                         (st (process-exit-status p)))
+                     (kill-buffer (process-buffer p))
+                     (if (/= st 0)
+                         (funcall fail (format "curl exit %s: %s" st (string-trim out)))
+                       (let ((reply (condition-case e (json-parse-string out)
+                                      (error (funcall fail (format "bad reply %S: %s"
+                                                                   (cadr e) (string-trim out)))
+                                             nil))))
+                         (when reply (funcall callback reply))))))))
+            (error (kill-buffer buf)
+                   (funcall fail (format "cannot run %s: %s" voxmic-curl-program
+                                         (error-message-string err)))
+                   nil))))
+    (when proc
+      (when stdin (process-send-string proc stdin))
+      (process-send-eof proc))))
+
+(defun voxmic--login-missing-p ()
+  (and voxmic-netrc-file (not (file-exists-p voxmic-netrc-file))
+       (string-prefix-p "https:" voxmic-url)))
+
+(defun voxmic--preview (text)
+  "Mirror TEXT into Zone's Emacs as ghost text (page: preview)."
+  (when (equal voxmic-sink "emacs")
+    (voxmic--curl "preview"
+                  (list "-H" "Content-Type: application/json" "--data-binary" "@-"
+                        (concat voxmic-url "preview"))
+                  (json-encode `((text . ,text) (sink . "emacs")))
+                  #'ignore
+                  (lambda (msg) (voxmic--log "preview failed: %s" msg)))))
+
+(defun voxmic--route (text)
+  "Send TEXT through Voxterm's /route.  On failure put it back in front."
+  (voxmic--curl
+   "route"
+   (list "-H" "Content-Type: application/json" "--data-binary" "@-"
+         (concat voxmic-url "route"))
+   (json-encode `((text . ,text) (sink . ,voxmic-sink)
+                  (submit . ,(if voxmic-submit t :json-false))))
+   (lambda (reply)
+     (if (eq (gethash "ok" reply) t)
+         (voxmic--say "sent %d words → %s" (voxmic--words text)
+                      (or (gethash "detail" reply) voxmic-sink))
+       (voxmic--route-failed text (format "%s" (gethash "detail" reply)))))
+   (lambda (msg) (voxmic--route-failed text msg))))
+
+(defun voxmic--route-failed (text msg)
+  "TEXT was not delivered: report MSG and restore TEXT to the buffer."
+  (voxmic--set-pending (voxmic--join text voxmic--pending))
+  (voxmic--error "send failed, text kept in the buffer: %s" msg))
+
+;;;; Pending buffer
+
+(defun voxmic--set-pending (text &optional no-preview)
+  "Make TEXT the pending buffer; mirror it unless NO-PREVIEW."
+  (setq voxmic--pending text voxmic--pending-at (float-time))
+  (unless no-preview (voxmic--preview text))
+  (voxmic--update-label))
+
+(defun voxmic-send-pending ()
+  "Send the pending buffer now, as saying rocket would."
+  (interactive)
+  (if (string-empty-p voxmic--pending)
+      (voxmic--say "nothing buffered")
+    (let ((text voxmic--pending))
+      (setq voxmic--gap nil)
+      (voxmic--set-pending "" t)
+      (voxmic--route text))))
+
+(defun voxmic-retract ()
+  "Drop the pending buffer without sending it."
+  (interactive)
+  (voxmic--log "retracted: %s" voxmic--pending)
+  (setq voxmic--gap nil)
+  (voxmic--set-pending ""))
+
+(defun voxmic--retract-idle ()
+  "Retract a short buffer left idle (page: PENDING_IDLE_MS)."
+  (when (and (not (string-empty-p voxmic--pending))
+             (<= (voxmic--words voxmic--pending) voxmic--retract-max-words)
+             (> (- (float-time) voxmic--pending-at) voxmic--retract-idle-seconds))
+    (voxmic--log "retracted a short idle buffer: %s" voxmic--pending)
+    (voxmic--set-pending "")))
+
+(defun voxmic--heard (text)
+  "Apply the page's rules to segment TEXT: buffer it, drop it, or send."
+  (setq text (string-trim (or text "")))
+  (let ((trigger (voxmic--find-trigger text)))
+    (cond
+     ((or (string-empty-p text)
+          (let ((case-fold-search t)) (string-match-p voxmic--junk-re text)))
+      (voxmic--log "dropped: %S" text))
+     ((and (not trigger) (string-empty-p voxmic--pending) (= (voxmic--words text) 1))
+      (voxmic--log "dropped one-word opener: %S" text))
+     ((not trigger)
+      (voxmic--log "heard: %s" text)
+      (voxmic--set-pending (voxmic--join voxmic--pending text)))
+     (t
+      (let* ((before (string-trim (voxmic--strip-trailing-triggers
+                                   (substring text 0 (car trigger)))))
+             (after (string-trim (substring text (cdr trigger))))
+             (after (if (string-match-p "[[:alnum:]]" after) after ""))
+             (payload (voxmic--join voxmic--pending before)))
+        (voxmic--log "heard: %s  [ROCKET]" text)
+        (cond
+         ((string-empty-p payload)
+          (voxmic--set-pending after)
+          (voxmic--say "rocket with an empty buffer: nothing sent"))
+         (voxmic--gap
+          (setq voxmic--gap nil)
+          (voxmic--set-pending (voxmic--join payload after))
+          (voxmic--error "a segment failed to transcribe, so this was not sent; say rocket again to send what is buffered"))
+         (t
+          (voxmic--set-pending after (string-empty-p after))
+          (voxmic--route payload))))))))
+
+;;;; Segments
+
+(defun voxmic--segment (file speech)
+  "Queue segment FILE with SPEECH frames above threshold, or drop it."
+  (let ((need (if (or (not (string-empty-p voxmic--pending)) voxmic--queue voxmic--busy)
+                  voxmic--min-speech-frames-pending
+                voxmic--min-speech-frames)))
+    (if (< speech need)
+        (progn (voxmic--log "noise burst (%d frames, need %d), not sent" speech need)
+               (ignore-errors (delete-file file)))
+      (setq voxmic--queue (append voxmic--queue (list (cons file speech))))
+      (voxmic--drain))))
+
+(defun voxmic--drain (&optional attempt)
+  "Transcribe the oldest queued segment; ATTEMPT counts retries."
+  (when (and voxmic--queue (or attempt (not voxmic--busy)))
+    (setq voxmic--busy t)
+    (let ((file (car (car voxmic--queue)))
+          (attempt (or attempt 1)))
+      (voxmic--curl
+       "transcribe"
+       (list "-H" "Content-Type: audio/wav" "--data-binary" (concat "@" file)
+             (format "%stranscribe?model=%s" voxmic-url (url-hexify-string voxmic-model)))
+       nil
+       (lambda (reply)
+         (pop voxmic--queue)
+         (ignore-errors (delete-file file))
+         (if (gethash "error" reply)
+             (progn (setq voxmic--gap t)
+                    (voxmic--error "transcribe: %s" (gethash "error" reply)))
+           (voxmic--heard (gethash "text" reply)))
+         (setq voxmic--busy nil)
+         (voxmic--drain))
+       (lambda (msg)
+         (if (< attempt 3)
+             (progn (voxmic--log "transcribe attempt %d failed, retrying: %s" attempt msg)
+                    (run-at-time (* 0.5 (expt 2 (1- attempt))) nil
+                                 #'voxmic--drain (1+ attempt)))
+           (pop voxmic--queue)
+           (setq voxmic--gap t voxmic--busy nil)
+           (voxmic--error "transcribe failed 3 times, kept %s: %s" file msg)
+           (voxmic--drain)))))))
+
+;;;; The recorder
+
+(defun voxmic--filter (proc output)
+  "Handle recorder PROC's OUTPUT lines."
+  (let ((buf (concat (or (process-get proc 'partial) "") output)))
+    (while (string-match "\n" buf)
+      (let ((line (substring buf 0 (match-beginning 0))))
+        (setq buf (substring buf (match-end 0)))
+        (cond
+         ((string-match "\\`CAL \\(.*\\)" line)
+          (setq voxmic--state 'listening)
+          (voxmic--update-label)
+          (voxmic--say "listening (%s); say rocket to send" (match-string 1 line)))
+         ((string-match "\\`SEG \\(.+\\) seconds=\\([0-9.]+\\) speech=\\([0-9]+\\)" line)
+          (voxmic--segment (match-string 1 line) (string-to-number (match-string 3 line))))
+         ((string-prefix-p "DROP" line) (voxmic--log "%s" line))
+         ((string= line "END"))
+         (t (voxmic--log "recorder: %s" line)))))
+    (process-put proc 'partial buf)))
+
+(defun voxmic--sentinel (proc _event)
+  "Report the end of recorder PROC."
+  (unless (process-live-p proc)
+    (let ((status (process-exit-status proc))
+          (err (let ((b (process-get proc 'stderr)))
+                 (if (buffer-live-p b) (with-current-buffer b (buffer-string)) ""))))
+      (setq voxmic--process nil voxmic--state 'off)
+      (when (timerp voxmic--retract-timer) (cancel-timer voxmic--retract-timer))
+      (if (/= status 0)
+          (voxmic--error "recorder exit %s: %s" status (string-trim err))
+        (voxmic--log "stopped%s" (if (string-empty-p voxmic--pending) ""
+                                   "; the buffer is kept (M-x voxmic-send-pending)")))
+      (voxmic--update-label))))
+
+(defun voxmic-listening-p ()
+  "Return non-nil while always-listening is on."
   (and voxmic--process (process-live-p voxmic--process)))
 
 ;;;###autoload
 (defun voxmic-toggle ()
-  "Start recording, or stop and transcribe the recording."
+  "Turn always-listening on or off."
   (interactive)
-  (if (voxmic-recording-p)
-      (voxmic-stop)
-    (voxmic-start)))
+  (if (voxmic-listening-p) (voxmic-stop) (voxmic-start)))
 
 (defun voxmic-start ()
-  "Start the recorder."
+  "Start always-listening."
   (interactive)
   (unless (file-executable-p voxmic-program)
     (user-error "voxmic: recorder not found: %s" voxmic-program))
-  (let* ((wav (make-temp-file "voxmic-" nil ".wav"))
-         (buf (generate-new-buffer " *voxmic-rec*")))
-    (setq voxmic--started (float-time))
+  (setq voxmic--failed nil)
+  (when (voxmic--login-missing-p)
+    (voxmic--error "no login file %s (a line: machine %s login USER password PASS)"
+                   voxmic-netrc-file (url-host (url-generic-parse-url voxmic-url))))
+  (let ((dir (make-temp-file "voxmic-" t))
+        (stderr (generate-new-buffer " *voxmic-stderr*")))
     (setq voxmic--process
           (make-process
-           :name "voxmic-rec" :buffer buf :noquery t
-           :connection-type 'pipe
-           :command (list voxmic-program wav (number-to-string voxmic-max-seconds))
-           :sentinel (lambda (proc _event)
-                       (unless (process-live-p proc)
-                         (voxmic--recorded proc wav)))))
-    (voxmic--set-label 'recording)
-    (voxmic--log "recording to %s" wav)
-    (message "voxmic: recording; press Mic again to stop")))
+           :name "voxmic-rec" :noquery t :connection-type 'pipe
+           :command (list voxmic-program "--vad" dir
+                          "--sens" (number-to-string voxmic-sensitivity))
+           :stderr stderr
+           :filter #'voxmic--filter
+           :sentinel #'voxmic--sentinel))
+    (process-put voxmic--process 'stderr stderr)
+    (setq voxmic--state 'calibrating)
+    (setq voxmic--retract-timer (run-at-time 1 1 #'voxmic--retract-idle))
+    (voxmic--update-label)
+    (voxmic--say "calibrating: stay quiet for a second")))
 
 (defun voxmic-stop ()
-  "Stop the recorder; its sentinel sends the recording off.
-Closing its standard input stops it.  Not SIGINT: under Android
-Emacs's exec loader the signal killed the recorder before its
-handler could write the file."
+  "Stop listening.  Speech in progress is still transcribed."
   (interactive)
-  (when (voxmic-recording-p)
+  (when (voxmic-listening-p)
     (process-send-eof voxmic--process)))
-
-(defun voxmic--summary (output)
-  "Parse the recorder's summary line in OUTPUT into a plist."
-  (when (string-match
-         "frames=\\([0-9]+\\) seconds=\\([0-9.]+\\) peak=\\([0-9]+\\) rms=[0-9.]+ zero=\\([0-9]+\\)"
-         output)
-    (list :frames (string-to-number (match-string 1 output))
-          :seconds (string-to-number (match-string 2 output))
-          :peak (string-to-number (match-string 3 output))
-          :zero (string-to-number (match-string 4 output)))))
-
-(defun voxmic--recorded (proc wav)
-  "Handle the end of recorder PROC, which wrote WAV."
-  (voxmic--set-label 'idle)
-  (setq voxmic--process nil)
-  (let* ((buf (process-buffer proc))
-         (output (if (buffer-live-p buf)
-                     (with-current-buffer buf (buffer-string))
-                   ""))
-         (status (process-exit-status proc))
-         (sum (voxmic--summary output)))
-    (when (buffer-live-p buf) (kill-buffer buf))
-    (voxmic--log "recorder exit %s: %s" status (string-trim output))
-    (cond
-     ((or (/= status 0) (null sum))
-      (voxmic--error "recorder failed (exit %s): %s" status (string-trim output))
-      (ignore-errors (delete-file wav)))
-     ((< (plist-get sum :frames) 1600)
-      (message "voxmic: recording too short, discarded")
-      (ignore-errors (delete-file wav)))
-     (t
-      (when (> (plist-get sum :zero) (/ (plist-get sum :frames) 2))
-        (voxmic--error "most of the recording was silent (%d of %d frames zero): was Emacs in the background?"
-                       (plist-get sum :zero) (plist-get sum :frames)))
-      (voxmic--set-label 'sending)
-      (message "voxmic: transcribing %.1f s…" (plist-get sum :seconds))
-      (voxmic--transcribe wav)))))
-
-(defun voxmic--curl (name args stdin callback &optional on-fail)
-  "Run curl with ARGS asynchronously; feed STDIN (a string) if non-nil.
-CALLBACK gets the parsed JSON object (a hash table) on HTTP success.
-Failures are reported with `voxmic--error' under NAME, and then
-ON-FAIL, if non-nil, is called with no arguments."
-  (let* ((buf (generate-new-buffer (format " *voxmic-%s*" name)))
-         (proc
-          (condition-case err
-          (make-process
-           :name (concat "voxmic-" name) :buffer buf :noquery t
-           :connection-type 'pipe
-           :coding 'utf-8
-           :command (append (list voxmic-curl-program "-sS" "--fail-with-body"
-                                  "--max-time" "120")
-                            (and voxmic-netrc-file (file-exists-p voxmic-netrc-file)
-                                 (list "--netrc-file" voxmic-netrc-file))
-                            args)
-           :sentinel
-           (lambda (p _e)
-             (unless (process-live-p p)
-               (let ((out (with-current-buffer (process-buffer p) (buffer-string)))
-                     (st (process-exit-status p)))
-                 (kill-buffer (process-buffer p))
-                 (if (/= st 0)
-                     (progn
-                       (voxmic--error "%s: curl exit %s: %s" name st (string-trim out))
-                       (when on-fail (funcall on-fail)))
-                   (condition-case err
-                       (funcall callback (json-parse-string out))
-                     (error (voxmic--error "%s: bad reply %S: %s"
-                                           name (cadr err) (string-trim out))
-                            (when on-fail (funcall on-fail)))))))))
-            (error
-             (kill-buffer buf)
-             (voxmic--error "%s: cannot run %s: %s" name voxmic-curl-program
-                            (error-message-string err))
-             (when on-fail (funcall on-fail))
-             nil))))
-    (when proc
-      (when stdin
-        (process-send-string proc stdin))
-      (process-send-eof proc))))
-
-(defvar voxmic--unsent nil
-  "A recording whose transcription failed, kept for `voxmic-retry'.")
-
-(defun voxmic-retry ()
-  "Send the last recording that failed to transcribe again."
-  (interactive)
-  (unless (and voxmic--unsent (file-exists-p voxmic--unsent))
-    (user-error "voxmic: no unsent recording"))
-  (voxmic--transcribe voxmic--unsent))
-
-(defun voxmic--transcribe (wav)
-  "Send WAV to Voxterm's /transcribe, then deliver the text.
-If that fails, WAV is kept and named in the log; `voxmic-retry' sends it."
-  (if (and voxmic-netrc-file (not (file-exists-p voxmic-netrc-file))
-           (string-prefix-p "https:" voxmic-url))
-      (progn
-        (setq voxmic--unsent wav)
-        (voxmic--error "no login file %s (a line: machine %s login USER password PASS); kept %s for M-x voxmic-retry"
-                       voxmic-netrc-file (url-host (url-generic-parse-url voxmic-url)) wav))
-  (voxmic--curl
-   "transcribe"
-   (list "-H" "Content-Type: audio/wav" "--data-binary" (concat "@" wav)
-         (format "%stranscribe?model=%s" voxmic-url (url-hexify-string voxmic-model)))
-   nil
-   (lambda (reply)
-     (ignore-errors (delete-file wav))
-     (when (equal voxmic--unsent wav) (setq voxmic--unsent nil))
-     (let ((err (gethash "error" reply))
-           (text (string-trim (or (gethash "text" reply) ""))))
-       (cond
-        (err (voxmic--error "transcribe: %s" err))
-        ((string-empty-p text)
-         (voxmic--set-label 'idle)
-         (message "voxmic: %s" (voxmic--log "heard nothing")))
-        (t (voxmic--log "heard: %s" text)
-           (voxmic--deliver text)))))
-   (lambda ()
-     (setq voxmic--unsent wav)
-     (voxmic--log "kept the recording at %s; M-x voxmic-retry sends it" wav)))))
-
-(defun voxmic--deliver (text)
-  "Insert TEXT locally or route it through Voxterm, per `voxmic-sink'."
-  (if (eq voxmic-sink 'local)
-      (progn (insert text) (voxmic--set-label 'idle) (message "voxmic: %s" text))
-    (voxmic--curl
-     "route"
-     (list "-H" "Content-Type: application/json" "--data-binary" "@-"
-           (concat voxmic-url "route"))
-     (json-encode `((text . ,text) (sink . ,voxmic-sink)
-                    (submit . ,(if voxmic-submit t :json-false))))
-     (lambda (reply)
-       (if (eq (gethash "ok" reply) t)
-           (progn
-             (voxmic--set-label 'idle)
-             (message "voxmic: %s" (voxmic--log "sent %d words → %s"
-                                              (length (split-string text))
-                                              (or (gethash "detail" reply) voxmic-sink))))
-         (voxmic--error "route: %s" (gethash "detail" reply))
-         (voxmic--keep-text text)))
-     (lambda () (voxmic--keep-text text)))))
-
-(defun voxmic--keep-text (text)
-  "Put undelivered TEXT on the kill ring and say so."
-  (kill-new text)
-  (voxmic--log "undelivered text is on the kill ring: %s" text))
 
 ;;;; Extra keys button
 
@@ -298,7 +454,7 @@ If that fails, WAV is kept and named in the log; `voxmic-retry' sends it."
 (defvar tt-mirror-input-mode-map)
 
 (defun voxmic-extra-keys-setup ()
-  "Add a Mic toggle to the extra-keys row.
+  "Add the Mic toggle to the extra-keys row.
 The button sends the event `voxmic-toggle', bound globally and, when
 tt-mirror is loaded, in `tt-mirror-input-mode-map' (whose catch-all
 would otherwise send it to Zone)."
@@ -310,9 +466,9 @@ would otherwise send it to Zone)."
     (setq voxmic--button (seq-find (lambda (b) (equal (cdr b) [voxmic-toggle]))
                                    extra-keys-buttons))
     (unless voxmic--button
-      (setq voxmic--button (cons (cdr (assq 'idle voxmic-labels)) [voxmic-toggle]))
+      (setq voxmic--button (cons (cdr (assq 'off voxmic-labels)) [voxmic-toggle]))
       (setq extra-keys-buttons (append extra-keys-buttons (list voxmic--button))))
-    (force-mode-line-update t)))
+    (voxmic--update-label)))
 
 (provide 'voxmic)
 ;;; voxmic.el ends here
