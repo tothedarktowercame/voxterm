@@ -6,7 +6,8 @@
 ;; - android/voxrec.c, run as a subprocess (`voxrec --vad DIR'), calibrates
 ;;   the noise floor for about a second (stay quiet), then writes each
 ;;   stretch of speech to a WAV file and names it on its output;
-;; - each segment is sent, strictly in order, to Voxterm's POST /transcribe
+;; - each segment is sent, strictly in order, over one kept-open HTTPS
+;;   connection (url.el, not curl), to Voxterm's POST /transcribe
 ;;   on Zone and appended to a pending buffer, which is mirrored into Zone's
 ;;   Emacs as ghost text (POST /preview);
 ;; - saying "rocket" sends everything before it (POST /route, as the page
@@ -34,6 +35,8 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'url)
+(require 'url-http)
 (require 'url-parse)
 (require 'url-util)
 
@@ -44,14 +47,6 @@
 
 (defcustom voxmic-program (locate-user-emacs-file "bin/voxrec")
   "The recorder: android/voxrec.c built for this device."
-  :type 'file)
-
-(defcustom voxmic-curl-program
-  (or (executable-find "curl")
-      (and (file-executable-p "/data/data/com.termux/files/usr/bin/curl")
-           "/data/data/com.termux/files/usr/bin/curl")
-      "curl")
-  "curl, used to talk to the Voxterm server."
   :type 'file)
 
 (defcustom voxmic-url "https://zone.hyperreal.enterprises/voxterm/"
@@ -201,44 +196,113 @@ is removed and the next word lowered unless it is a name."
 
 ;;;; Server calls
 
-(defun voxmic--curl (name args stdin callback &optional on-fail)
-  "Run curl with ARGS asynchronously; feed STDIN (a string) if non-nil.
-CALLBACK gets the parsed JSON reply on HTTP success.  On failure ON-FAIL,
-if non-nil, gets a message string; otherwise the failure is reported."
-  (let* ((buf (generate-new-buffer (format " *voxmic-%s*" name)))
-         (fail (lambda (msg)
+(defvar url-http-end-of-headers)
+(defvar url-http-response-status)
+
+(defun voxmic--netrc-login (file host)
+  "Return (LOGIN . PASSWORD) for HOST from netrc FILE, or nil."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (let ((tokens (split-string (buffer-string) nil t)) machine login password found)
+      (while tokens
+        (let ((key (pop tokens)) (val (pop tokens)))
+          (pcase key
+            ("machine" (when (and (equal machine host) login) (setq found (cons login password)))
+                       (setq machine val login nil password nil))
+            ("login" (setq login val))
+            ("password" (setq password val)))))
+      (or found (and (equal machine host) login (cons login password))))))
+
+(defun voxmic--auth-header ()
+  "The basic-auth header for `voxmic-url' from `voxmic-netrc-file', or nil."
+  (when (and voxmic-netrc-file (file-exists-p voxmic-netrc-file))
+    (let ((login (voxmic--netrc-login voxmic-netrc-file
+                                      (url-host (url-generic-parse-url voxmic-url)))))
+      (when login
+        (cons "Authorization"
+              (concat "Basic "
+                      (base64-encode-string
+                       (encode-coding-string (concat (car login) ":" (cdr login)) 'utf-8)
+                       t)))))))
+
+(defvar-local voxmic--request nil
+  "Non-nil in the url.el buffer of a voxmic request.")
+
+(defun voxmic--no-auth-retry (orig proxy)
+  "Around `url-http-handle-authentication': hand a 401 back to voxmic.
+url.el would otherwise prompt for a login from inside a process filter,
+or resend stored credentials; voxmic reports the 401 instead."
+  (if voxmic--request t (funcall orig proxy)))
+
+(advice-add 'url-http-handle-authentication :around #'voxmic--no-auth-retry)
+
+(defun voxmic--http (name path content-type body callback &optional on-fail)
+  "POST BODY (a unibyte string) of CONTENT-TYPE to PATH under `voxmic-url'.
+Runs inside Emacs with url.el, which keeps the TLS connection open between
+requests.  Each curl process cost about 0.9 s on phone2 (2026-12-20):
+0.18 s to start a process under the exec loader, then a new TCP and TLS
+handshake every time.  CALLBACK gets the parsed JSON reply on HTTP
+success.  On failure ON-FAIL, if non-nil, gets a message string;
+otherwise the failure is reported under NAME."
+  (let* ((fail (lambda (msg)
                  (if on-fail (funcall on-fail msg)
                    (voxmic--error "%s: %s" name msg))))
-         (proc
-          (condition-case err
-              (make-process
-               :name (concat "voxmic-" name) :buffer buf :noquery t
-               :connection-type 'pipe :coding 'utf-8
-               :command (append (list voxmic-curl-program "-sS" "--fail-with-body"
-                                      "--max-time" "60")
-                                (and voxmic-netrc-file (file-exists-p voxmic-netrc-file)
-                                     (list "--netrc-file" voxmic-netrc-file))
-                                args)
-               :sentinel
-               (lambda (p _e)
-                 (unless (process-live-p p)
-                   (let ((out (with-current-buffer (process-buffer p) (buffer-string)))
-                         (st (process-exit-status p)))
-                     (kill-buffer (process-buffer p))
-                     (if (/= st 0)
-                         (funcall fail (format "curl exit %s: %s" st (string-trim out)))
-                       (let ((reply (condition-case e (json-parse-string out)
+         (done nil)
+         (url-request-method "POST")
+         (url-request-extra-headers
+          (delq nil (list (cons "Content-Type" content-type) (voxmic--auth-header))))
+         (url-request-data body)
+         (url-show-status nil)
+         buffer timer)
+    (setq timer
+          (run-at-time 60 nil
+                       (lambda ()
+                         (unless done
+                           (setq done t)
+                           (when (buffer-live-p buffer)
+                             (let ((p (get-buffer-process buffer)))
+                               (when p (delete-process p))))
+                           (funcall fail "no reply in 60 s")))))
+    (condition-case err
+        (progn
+          (setq buffer
+              (url-retrieve
+               (concat voxmic-url path)
+               (lambda (status)
+                 (unless done
+                   (setq done t)
+                   (cancel-timer timer)
+                   (let ((code (bound-and-true-p url-http-response-status))
+                         (text (if (bound-and-true-p url-http-end-of-headers)
+                                   (decode-coding-string
+                                    (buffer-substring-no-properties
+                                     url-http-end-of-headers (point-max))
+                                    'utf-8)
+                                 "")))
+                     (kill-buffer (current-buffer))
+                     (cond
+                      ((plist-get status :error)
+                       (funcall fail (format "%s%s" (plist-get status :error)
+                                             (if (string-empty-p (string-trim text)) ""
+                                               (concat ": " (string-trim text))))))
+                      ((not (eql code 200))
+                       (funcall fail (format "HTTP %s: %s" code (string-trim text))))
+                      (t
+                       (let ((reply (condition-case e (json-parse-string text)
                                       (error (funcall fail (format "bad reply %S: %s"
-                                                                   (cadr e) (string-trim out)))
+                                                                   (cadr e) (string-trim text)))
                                              nil))))
                          (when reply (funcall callback reply))))))))
-            (error (kill-buffer buf)
-                   (funcall fail (format "cannot run %s: %s" voxmic-curl-program
-                                         (error-message-string err)))
-                   nil))))
-    (when proc
-      (when stdin (process-send-string proc stdin))
-      (process-send-eof proc))))
+               nil t t))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer (setq voxmic--request t))))
+      (error (setq done t)
+             (cancel-timer timer)
+             (funcall fail (error-message-string err))))))
+
+(defun voxmic--json-body (alist)
+  "ALIST as a UTF-8 JSON request body."
+  (encode-coding-string (json-encode alist) 'utf-8))
 
 (defun voxmic--login-missing-p ()
   (and voxmic-netrc-file (not (file-exists-p voxmic-netrc-file))
@@ -247,21 +311,17 @@ if non-nil, gets a message string; otherwise the failure is reported."
 (defun voxmic--preview (text)
   "Mirror TEXT into Zone's Emacs as ghost text (page: preview)."
   (when (equal voxmic-sink "emacs")
-    (voxmic--curl "preview"
-                  (list "-H" "Content-Type: application/json" "--data-binary" "@-"
-                        (concat voxmic-url "preview"))
-                  (json-encode `((text . ,text) (sink . "emacs")))
+    (voxmic--http "preview" "preview" "application/json"
+                  (voxmic--json-body `((text . ,text) (sink . "emacs")))
                   #'ignore
                   (lambda (msg) (voxmic--log "preview failed: %s" msg)))))
 
 (defun voxmic--route (text)
   "Send TEXT through Voxterm's /route.  On failure put it back in front."
-  (voxmic--curl
-   "route"
-   (list "-H" "Content-Type: application/json" "--data-binary" "@-"
-         (concat voxmic-url "route"))
-   (json-encode `((text . ,text) (sink . ,voxmic-sink)
-                  (submit . ,(if voxmic-submit t :json-false))))
+  (voxmic--http
+   "route" "route" "application/json"
+   (voxmic--json-body `((text . ,text) (sink . ,voxmic-sink)
+                        (submit . ,(if voxmic-submit t :json-false))))
    (lambda (reply)
      (if (eq (gethash "ok" reply) t)
          (voxmic--say "sent %d words → %s" (voxmic--words text)
@@ -369,12 +429,15 @@ Joe's three rockets came back as \"Rock.\" and went into the buffer.")
     (setq voxmic--busy t)
     (let ((file (car (car voxmic--queue)))
           (attempt (or attempt 1)))
-      (voxmic--curl
+      (voxmic--http
        "transcribe"
-       (list "-H" "Content-Type: audio/wav" "--data-binary" (concat "@" file)
-             (format "%stranscribe?model=%s&%s" voxmic-url
-                     (url-hexify-string voxmic-model) voxmic-transcribe-params))
-       nil
+       (format "transcribe?model=%s&%s"
+               (url-hexify-string voxmic-model) voxmic-transcribe-params)
+       "audio/wav"
+       (with-temp-buffer
+         (set-buffer-multibyte nil)
+         (insert-file-contents-literally file)
+         (buffer-string))
        (lambda (reply)
          (pop voxmic--queue)
          (ignore-errors (delete-file file))
