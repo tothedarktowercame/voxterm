@@ -8,7 +8,8 @@
 ;;   Emacs Claude 69        move the cursor to *claude-repl:claude-69*
 ;;                          (also codex, kimi, openai, zai; `voxterm-focus')
 ;;   Emacs pin Codex 23     pin dictation there (`voxterm-pin'); Emacs unpin
-;;   Emacs frame 37         select the frame named F37
+;;   Emacs frame 30         show frame F30 on this terminal (switches the
+;;                          tmux client from this frame's session to F30's)
 ;;   Emacs other window / split right / split below / one window /
 ;;         close window / other frame
 ;;   Emacs page up / page down / top / bottom
@@ -123,12 +124,53 @@ match strings.")
 (defun voxterm-commands--unpin ()
   (voxterm-unpin))
 
+(defun voxterm-commands--tmux (&rest args)
+  "Run tmux with ARGS; return its output lines, or signal its error."
+  (with-temp-buffer
+    (let ((status (apply #'call-process "tmux" nil t nil args)))
+      (unless (eql status 0)
+        (user-error "tmux %s: %s" (car args) (string-trim (buffer-string))))
+      (split-string (buffer-string) "\n" t))))
+
+(defun voxterm-commands--tmux-session (tty)
+  "The tmux session whose pane runs on TTY, or nil."
+  (seq-some (lambda (line)
+              (pcase (split-string line " ")
+                (`(,pane-tty ,session) (and (equal pane-tty tty) session))))
+            (voxterm-commands--tmux "list-panes" "-a" "-F" "#{pane_tty} #{session_name}")))
+
+(defun voxterm-commands--looking-at-frame ()
+  "The frame dictation goes to, which is the one being looked at."
+  (let ((win (and (fboundp 'voxterm--target-window) (voxterm--target-window))))
+    (if (window-live-p win) (window-frame win) (selected-frame))))
+
 (defun voxterm-commands--frame (n)
-  (let ((f (seq-find (lambda (f) (equal (frame-parameter f 'name) (concat "F" n)))
-                     (frame-list))))
-    (unless f (user-error "No frame F%s" n))
-    (select-frame-set-input-focus f)
-    (format "F%s" n)))
+  "Show frame FN on the terminal that shows the frame being looked at.
+Each frame here is an emacsclient in its own tmux session (eg), and a
+phone or desk terminal shows one session through mosh.  Selecting
+another frame inside Emacs would change nothing on that terminal, so
+the terminal's tmux client is switched to FN's session instead."
+  (let* ((target (or (seq-find (lambda (f) (equal (frame-parameter f 'name) (concat "F" n)))
+                               (frame-list))
+                     (user-error "No frame F%s" n)))
+         (source (voxterm-commands--looking-at-frame))
+         (to-session (or (voxterm-commands--tmux-session (terminal-name (frame-terminal target)))
+                         (user-error "F%s is not in a tmux session, so it cannot be brought to this terminal" n)))
+         (from-session (or (voxterm-commands--tmux-session (terminal-name (frame-terminal source)))
+                           (user-error "The frame being looked at (%s) is not in a tmux session"
+                                       (frame-parameter source 'name))))
+         (clients (seq-keep (lambda (line)
+                              (pcase (split-string line " ")
+                                (`(,tty ,session) (and (equal session from-session) tty))))
+                            (voxterm-commands--tmux "list-clients" "-F" "#{client_tty} #{session_name}"))))
+    (if (equal to-session from-session)
+        (format "F%s is already showing" n)
+      (unless clients (user-error "No terminal is showing %s" from-session))
+      (dolist (tty clients)
+        (voxterm-commands--tmux "switch-client" "-c" tty "-t" to-session))
+      (select-frame-set-input-focus target)
+      (format "F%s: tmux %s -> %s on %s" n from-session to-session
+              (string-join clients ", ")))))
 
 (defun voxterm-commands--run (words)
   "Open M-x with WORDS, joined by hyphens, as initial input."
@@ -195,6 +237,7 @@ match strings.")
       (funcall orig text submit)))
 
 (declare-function voxterm-focus "voxterm")
+(declare-function voxterm--target-window "voxterm")
 (declare-function voxterm-pin "voxterm")
 (declare-function voxterm-unpin "voxterm")
 
