@@ -13,7 +13,8 @@
 ;; - `voxmic-curl-program': curl, from Termux (Emacs shares its uid),
 ;;   reading the Voxterm basic-auth login from `voxmic-netrc-file'.
 ;; - An extra-keys button (see `voxmic-extra-keys-setup'), labelled
-;;   "Mic" and shown as "[REC]" while recording.
+;;   "Mic", "[REC]" while recording, "Mic.." while sending and "Mic!"
+;;   after a failure (details in *voxmic*).
 ;;
 ;; Android silences the microphone while Emacs is in the background, so
 ;; keep Emacs in front while talking.  The recorder reports the silenced
@@ -24,6 +25,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'url-parse)
 (require 'url-util)
 
 (defgroup voxmic nil
@@ -70,13 +72,13 @@ inserts the text at point in this Emacs instead."
   "The recorder stops by itself after this many seconds."
   :type 'number)
 
-(defcustom voxmic-label "Mic"
-  "Extra-keys button label while not recording."
-  :type 'string)
-
-(defcustom voxmic-recording-label "[REC]"
-  "Extra-keys button label while recording."
-  :type 'string)
+(defcustom voxmic-labels
+  '((idle . "Mic") (recording . "[REC]") (sending . "Mic..") (failed . "Mic!"))
+  "Extra-keys button label for each state.
+`sending' lasts from the end of a recording until the text is
+delivered; `failed' stays until the next recording starts, and the
+*voxmic* buffer says what went wrong."
+  :type '(alist :key-type symbol :value-type string))
 
 (defvar voxmic--process nil "The running recorder, if any.")
 (defvar voxmic--button nil "The (LABEL . KEYS) cell in `extra-keys-buttons'.")
@@ -93,13 +95,14 @@ inserts the text at point in this Emacs instead."
 (defun voxmic--error (fmt &rest args)
   "Report an error loudly: echo area and the *voxmic* log."
   (let ((s (apply #'voxmic--log (concat "ERROR " fmt) args)))
+    (voxmic--set-label 'failed)
     (message "voxmic: %s" s)
     (ding)))
 
-(defun voxmic--set-label (recording)
-  "Show RECORDING state on the extra-keys button."
+(defun voxmic--set-label (state)
+  "Show STATE (a key of `voxmic-labels') on the extra-keys button."
   (when voxmic--button
-    (setcar voxmic--button (if recording voxmic-recording-label voxmic-label))
+    (setcar voxmic--button (or (cdr (assq state voxmic-labels)) "Mic"))
     (force-mode-line-update t)))
 
 (defun voxmic-recording-p ()
@@ -130,7 +133,7 @@ inserts the text at point in this Emacs instead."
            :sentinel (lambda (proc _event)
                        (unless (process-live-p proc)
                          (voxmic--recorded proc wav)))))
-    (voxmic--set-label t)
+    (voxmic--set-label 'recording)
     (voxmic--log "recording to %s" wav)
     (message "voxmic: recording; press Mic again to stop")))
 
@@ -155,7 +158,7 @@ handler could write the file."
 
 (defun voxmic--recorded (proc wav)
   "Handle the end of recorder PROC, which wrote WAV."
-  (voxmic--set-label nil)
+  (voxmic--set-label 'idle)
   (setq voxmic--process nil)
   (let* ((buf (process-buffer proc))
          (output (if (buffer-live-p buf)
@@ -176,6 +179,7 @@ handler could write the file."
       (when (> (plist-get sum :zero) (/ (plist-get sum :frames) 2))
         (voxmic--error "most of the recording was silent (%d of %d frames zero): was Emacs in the background?"
                        (plist-get sum :zero) (plist-get sum :frames)))
+      (voxmic--set-label 'sending)
       (message "voxmic: transcribing %.1f s…" (plist-get sum :seconds))
       (voxmic--transcribe wav)))))
 
@@ -193,7 +197,7 @@ ON-FAIL, if non-nil, is called with no arguments."
            :coding 'utf-8
            :command (append (list voxmic-curl-program "-sS" "--fail-with-body"
                                   "--max-time" "120")
-                            (and voxmic-netrc-file
+                            (and voxmic-netrc-file (file-exists-p voxmic-netrc-file)
                                  (list "--netrc-file" voxmic-netrc-file))
                             args)
            :sentinel
@@ -235,6 +239,12 @@ ON-FAIL, if non-nil, is called with no arguments."
 (defun voxmic--transcribe (wav)
   "Send WAV to Voxterm's /transcribe, then deliver the text.
 If that fails, WAV is kept and named in the log; `voxmic-retry' sends it."
+  (if (and voxmic-netrc-file (not (file-exists-p voxmic-netrc-file))
+           (string-prefix-p "https:" voxmic-url))
+      (progn
+        (setq voxmic--unsent wav)
+        (voxmic--error "no login file %s (a line: machine %s login USER password PASS); kept %s for M-x voxmic-retry"
+                       voxmic-netrc-file (url-host (url-generic-parse-url voxmic-url)) wav))
   (voxmic--curl
    "transcribe"
    (list "-H" "Content-Type: audio/wav" "--data-binary" (concat "@" wav)
@@ -247,17 +257,19 @@ If that fails, WAV is kept and named in the log; `voxmic-retry' sends it."
            (text (string-trim (or (gethash "text" reply) ""))))
        (cond
         (err (voxmic--error "transcribe: %s" err))
-        ((string-empty-p text) (message "voxmic: heard nothing"))
+        ((string-empty-p text)
+         (voxmic--set-label 'idle)
+         (message "voxmic: %s" (voxmic--log "heard nothing")))
         (t (voxmic--log "heard: %s" text)
            (voxmic--deliver text)))))
    (lambda ()
      (setq voxmic--unsent wav)
-     (voxmic--log "kept the recording at %s; M-x voxmic-retry sends it" wav))))
+     (voxmic--log "kept the recording at %s; M-x voxmic-retry sends it" wav)))))
 
 (defun voxmic--deliver (text)
   "Insert TEXT locally or route it through Voxterm, per `voxmic-sink'."
   (if (eq voxmic-sink 'local)
-      (progn (insert text) (message "voxmic: %s" text))
+      (progn (insert text) (voxmic--set-label 'idle) (message "voxmic: %s" text))
     (voxmic--curl
      "route"
      (list "-H" "Content-Type: application/json" "--data-binary" "@-"
@@ -266,9 +278,11 @@ If that fails, WAV is kept and named in the log; `voxmic-retry' sends it."
                     (submit . ,(if voxmic-submit t :json-false))))
      (lambda (reply)
        (if (eq (gethash "ok" reply) t)
-           (message "voxmic: %s" (voxmic--log "sent %d words → %s"
+           (progn
+             (voxmic--set-label 'idle)
+             (message "voxmic: %s" (voxmic--log "sent %d words → %s"
                                               (length (split-string text))
-                                              (or (gethash "detail" reply) voxmic-sink)))
+                                              (or (gethash "detail" reply) voxmic-sink))))
          (voxmic--error "route: %s" (gethash "detail" reply))
          (voxmic--keep-text text)))
      (lambda () (voxmic--keep-text text)))))
@@ -296,7 +310,7 @@ would otherwise send it to Zone)."
     (setq voxmic--button (seq-find (lambda (b) (equal (cdr b) [voxmic-toggle]))
                                    extra-keys-buttons))
     (unless voxmic--button
-      (setq voxmic--button (cons voxmic-label [voxmic-toggle]))
+      (setq voxmic--button (cons (cdr (assq 'idle voxmic-labels)) [voxmic-toggle]))
       (setq extra-keys-buttons (append extra-keys-buttons (list voxmic--button))))
     (force-mode-line-update t)))
 
