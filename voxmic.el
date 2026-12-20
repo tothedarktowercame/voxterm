@@ -62,8 +62,17 @@
   "Netrc file with the Voxterm basic-auth login, or nil for none."
   :type '(choice file (const nil)))
 
-(defcustom voxmic-model "small.en"
-  "Voxterm transcription model (the page's default)."
+(defcustom voxmic-model "parakeet"
+  "Voxterm transcription model.
+Parakeet took 74-884 ms on phone segments where small.en took 2.7-4.4 s
+(2026-12-20, eight of Joe's segments); the server falls back to whisper
+small.en when Parakeet is unavailable."
+  :type 'string)
+
+(defcustom voxmic-transcribe-params "ac=512&greedy=0&backend=cli"
+  "Further /transcribe query parameters, as the page sends them.
+ac=512 clips whisper's encoder window to the segment (the page's
+default, 2-2.5x faster than full context); greedy=0 is beam search."
   :type 'string)
 
 (defcustom voxmic-sink "emacs"
@@ -352,7 +361,8 @@ if non-nil, gets a message string; otherwise the failure is reported."
       (voxmic--curl
        "transcribe"
        (list "-H" "Content-Type: audio/wav" "--data-binary" (concat "@" file)
-             (format "%stranscribe?model=%s" voxmic-url (url-hexify-string voxmic-model)))
+             (format "%stranscribe?model=%s&%s" voxmic-url
+                     (url-hexify-string voxmic-model) voxmic-transcribe-params))
        nil
        (lambda (reply)
          (pop voxmic--queue)
