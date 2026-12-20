@@ -149,7 +149,11 @@ match strings.")
 Each frame here is an emacsclient in its own tmux session (eg), and a
 phone or desk terminal shows one session through mosh.  Selecting
 another frame inside Emacs would change nothing on that terminal, so
-the terminal's tmux client is switched to FN's session instead."
+the terminal's tmux client is switched to FN's session instead.
+
+This is for the Termux era only (Joe, 2026-12-20): once teletype ships,
+Android Emacs holds the frames itself, and \"frame N\" belongs on the
+phone, in voxmic.el, calling teletype.  Remove this function then."
   (let* ((target (or (seq-find (lambda (f) (equal (frame-parameter f 'name) (concat "F" n)))
                                (frame-list))
                      (user-error "No frame F%s" n)))
