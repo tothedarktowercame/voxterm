@@ -96,9 +96,11 @@ long, is sent at once instead of joining the dictation buffer."
   :type 'integer)
 
 (defcustom voxmic-labels
-  '((off . "Mic") (calibrating . "[CAL]") (listening . "[LIVE]")
-    (pending . "[LIVE+]") (failed . "Mic!") (failed-listening . "[LIVE!]"))
-  "Extra-keys button label for each state."
+  '((off . "Mic") (calibrating . "CAL") (listening . "LIVE")
+    (pending . "LIVE+") (failed . "Mic!") (failed-listening . "LIVE!"))
+  "Extra-keys button label for each state.
+Keep them no wider than the other keys (\"Shift\"); every label is
+reserved in `extra-keys-reserved-labels' so a change does not reflow."
   :type '(alist :key-type symbol :value-type string))
 
 ;; From index.html, with the page's reasons there.
@@ -582,6 +584,10 @@ The button sends the event `voxmic-toggle', bound globally and, when
 tt-mirror is loaded, in `tt-mirror-input-mode-map' (whose catch-all
 would otherwise send it to Zone)."
   (keymap-global-set "<voxmic-toggle>" #'voxmic-toggle)
+  (defvar extra-keys-reserved-labels)
+  (setq extra-keys-reserved-labels
+        (seq-union (bound-and-true-p extra-keys-reserved-labels)
+                   (mapcar #'cdr voxmic-labels)))
   (with-eval-after-load 'tt-mirror-terminal
     (when (boundp 'tt-mirror-input-mode-map)
       (define-key tt-mirror-input-mode-map [voxmic-toggle] #'voxmic-toggle))
