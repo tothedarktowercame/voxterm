@@ -574,6 +574,7 @@ it, drop it, or send."
 
 (defvar extra-keys-buttons)
 (defvar tt-mirror-input-mode-map)
+(defvar tt-mirror-native-input-mode-map)
 
 (defun voxmic-extra-keys-setup ()
   "Add the Mic toggle to the extra-keys row.
@@ -583,7 +584,12 @@ would otherwise send it to Zone)."
   (keymap-global-set "<voxmic-toggle>" #'voxmic-toggle)
   (with-eval-after-load 'tt-mirror-terminal
     (when (boundp 'tt-mirror-input-mode-map)
-      (define-key tt-mirror-input-mode-map [voxmic-toggle] #'voxmic-toggle)))
+      (define-key tt-mirror-input-mode-map [voxmic-toggle] #'voxmic-toggle))
+    ;; The native frame's map also sends every unbound event to Zone with a
+    ;; [t] default, which took the Mic tap on phone2 (2026-12-24).
+    (when (boundp 'tt-mirror-native-input-mode-map)
+      (define-key tt-mirror-native-input-mode-map [voxmic-toggle]
+                  #'voxmic-toggle)))
   (with-eval-after-load 'extra-keys
     (setq voxmic--button (seq-find (lambda (b) (equal (cdr b) [voxmic-toggle]))
                                    extra-keys-buttons))
