@@ -124,6 +124,8 @@ reserved in `extra-keys-reserved-labels' so a change does not reflow."
     "English" "Chinese")
   "Words a chunk join does not lower-case (page: KEEP_CAPS).")
 
+(defvar voxmic-stop-grace 3
+  "Seconds a recorder gets to finish after the toggle before it is killed.")
 (defvar voxmic--process nil "The running recorder, if any.")
 (defvar voxmic--button nil "The (LABEL . KEYS) cell in `extra-keys-buttons'.")
 (defvar voxmic--state 'off "One of off, calibrating, listening.")
@@ -511,7 +513,13 @@ it, drop it, or send."
           (voxmic--update-label)
           (voxmic--say "listening (%s); say rocket to send" (match-string 1 line)))
          ((string-match "\\`SEG \\(.+\\) seconds=\\([0-9.]+\\) speech=\\([0-9]+\\)" line)
-          (voxmic--segment (match-string 1 line) (string-to-number (match-string 3 line))))
+          ;; Only the current recorder is heard.  A recorder that outlived
+          ;; its toggle (2026-12-27: the label read Mic while room speech
+          ;; was still transcribed) has its audio deleted, unsent.
+          (if (eq proc voxmic--process)
+              (voxmic--segment (match-string 1 line) (string-to-number (match-string 3 line)))
+            (ignore-errors (delete-file (match-string 1 line)))
+            (voxmic--log "segment from a stopped recorder, not sent")))
          ((string-prefix-p "DROP" line) (voxmic--log "%s" line))
          ((string= line "END"))
          (t (voxmic--log "recorder: %s" line)))))
@@ -523,17 +531,32 @@ it, drop it, or send."
     (let ((status (process-exit-status proc))
           (err (let ((b (process-get proc 'stderr)))
                  (if (buffer-live-p b) (with-current-buffer b (buffer-string)) ""))))
+      (if (and voxmic--process (not (eq proc voxmic--process))
+               (process-live-p voxmic--process))
+          ;; An earlier recorder ended; the current one is still listening.
+          (voxmic--log "an earlier recorder ended")
       (setq voxmic--process nil voxmic--state 'off)
       (when (timerp voxmic--retract-timer) (cancel-timer voxmic--retract-timer))
-      (if (/= status 0)
+      (if (and (/= status 0) (not (process-get proc 'killed)))
           (voxmic--error "recorder exit %s: %s" status (string-trim err))
         (voxmic--log "stopped%s" (if (string-empty-p voxmic--pending) ""
                                    "; the buffer is kept (M-x voxmic-send-pending)")))
-      (voxmic--update-label))))
+      (voxmic--update-label)))))
+
+(defun voxmic--recorders ()
+  "Every live recorder process, whether or not `voxmic--process' names it."
+  (seq-filter (lambda (p) (and (process-live-p p)
+                               (string-match-p "\\`voxmic-rec\\(<[0-9]+>\\)?\\'" (process-name p))))
+              (process-list)))
+
+(defun voxmic--kill (proc)
+  "Kill recorder PROC; its exit is then a stop, not a failure."
+  (process-put proc 'killed t)
+  (delete-process proc))
 
 (defun voxmic-listening-p ()
-  "Return non-nil while always-listening is on."
-  (and voxmic--process (process-live-p voxmic--process)))
+  "Return non-nil while any recorder is running."
+  (and (voxmic--recorders) t))
 
 ;;;###autoload
 (defun voxmic-toggle ()
@@ -547,6 +570,9 @@ it, drop it, or send."
   (unless (file-executable-p voxmic-program)
     (user-error "voxmic: recorder not found: %s" voxmic-program))
   (setq voxmic--failed nil)
+  ;; One recorder at a time: a second one fed the same buffer and survived
+  ;; the toggle that stopped the first.
+  (mapc #'voxmic--kill (voxmic--recorders))
   (when (voxmic--login-missing-p)
     (voxmic--error "no login file %s (a line: machine %s login USER password PASS)"
                    voxmic-netrc-file (url-host (url-generic-parse-url voxmic-url))))
@@ -569,8 +595,11 @@ it, drop it, or send."
 (defun voxmic-stop ()
   "Stop listening.  Speech in progress is still transcribed."
   (interactive)
-  (when (voxmic-listening-p)
-    (process-send-eof voxmic--process)))
+  (dolist (p (voxmic--recorders))
+    (ignore-errors (process-send-eof p))
+    ;; A recorder that ignores end-of-input is killed, so off means off.
+    (run-at-time voxmic-stop-grace nil
+                 (lambda () (when (process-live-p p) (voxmic--kill p))))))
 
 ;;;; Extra keys button
 

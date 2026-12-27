@@ -1,0 +1,36 @@
+;;; -*- lexical-binding: t -*-
+;; Off means off: no recorder may outlive the Mic toggle, and a recorder that
+;; is not the current one is never heard.  The stand-in recorder ignores
+;; end-of-input, the worst case.  Run:
+;;   emacs -Q --batch -l test_voxmic_one_recorder.el
+(load (expand-file-name "voxmic.el" (file-name-directory (or load-file-name buffer-file-name))) nil t)
+(setq voxmic-sink "none" voxmic-stop-grace 0.3)
+(advice-add 'voxmic--login-missing-p :override #'ignore)
+(advice-add 'voxmic--say :override #'ignore)
+(defvar segments nil)
+(advice-add 'voxmic--segment :override (lambda (file _speech) (push file segments)))
+(defvar failures 0)
+(defun check (name got want)
+  (unless (equal got want) (setq failures (1+ failures)))
+  (princ (format "%s %s: %S%s\n" (if (equal got want) "PASS" "FAIL") name got
+                 (if (equal got want) "" (format " (want %S)" want)))))
+(defun wait (secs) (let ((end (+ (float-time) secs)))
+                     (while (< (float-time) end) (accept-process-output nil 0.05))))
+(let ((fake (make-temp-file "fake-rec" nil ".sh" "#!/bin/sh\necho CAL test\nexec sleep 60 <&-\n")))
+  (set-file-modes fake #o755)
+  (setq voxmic-program fake)
+  (voxmic-start) (wait 0.3)
+  (let ((first voxmic--process))
+    (voxmic-start) (wait 0.3)
+    (check "second start leaves one recorder" (length (voxmic--recorders)) 1)
+    (check "the first recorder is dead" (process-live-p first) nil)
+    (check "state is listening, not reset by the first one ending" voxmic--state 'listening)
+    (voxmic--filter first "SEG /tmp/voxmic-no-such.wav seconds=2.0 speech=40\n")
+    (check "segment from the stopped recorder is not heard" segments nil)
+    (voxmic--filter voxmic--process "SEG /tmp/voxmic-cur.wav seconds=2.0 speech=40\n")
+    (check "segment from the current recorder is heard" segments '("/tmp/voxmic-cur.wav")))
+  (voxmic-toggle) (wait 1.0)
+  (check "toggle off kills a recorder that ignores end-of-input" (voxmic--recorders) nil)
+  (check "state off" voxmic--state 'off)
+  (delete-file fake))
+(kill-emacs (if (zerop failures) 0 1))
