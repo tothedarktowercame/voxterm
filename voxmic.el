@@ -85,8 +85,11 @@ Raise it if room noise opens segments; lower it if first syllables are lost."
   :type 'number)
 
 (defcustom voxmic-wake-words
-  '("emacs" "e max" "emax" "imacs" "e-max" "e macs" "e-macs")
+  '("joystick" "joy stick" "joysticks" "joy sticks" "joystick's"
+    "lizard" "lizards" "lizard's" "lizzard" "lizzards")
   "Words that open a spoken command (voxterm-commands.el on Zone).
+Keep in step with `voxterm-commands-wake-words' there: joystick for
+moving around and agents (Super), lizard for Mojira codes (Hyper).
 A segment that starts with one, and is at most `voxmic-command-max-words'
 long, is sent at once instead of joining the dictation buffer."
   :type '(repeat string))

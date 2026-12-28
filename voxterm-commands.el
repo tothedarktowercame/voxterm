@@ -1,25 +1,34 @@
-;;; voxterm-commands.el --- spoken "Emacs ..." commands for voxterm  -*- lexical-binding: t -*-
+;;; voxterm-commands.el --- spoken commands for voxterm: joystick and lizard  -*- lexical-binding: t -*-
 
-;; Dictation that starts with the wake word ("Emacs ...") is a command for
-;; this Emacs instead of text to insert.  It runs where dictation would
-;; otherwise land, through `voxterm-insert', so every voxterm client (the
-;; browser page and the phone's voxmic.el) gets the same commands.
+;; Dictation that starts with a wake word is a command for this Emacs instead
+;; of text to insert.  It runs where dictation would otherwise land, through
+;; `voxterm-insert', so every voxterm client (the browser page and the phone's
+;; voxmic.el) gets the same commands.  There are two wake words, one per key
+;; modifier (Joe, 2026-12-28), so the spoken and typed forms read one table:
 ;;
-;;   Emacs Claude 69        move the cursor to *claude-repl:claude-69*
+;; JOYSTICK -- moving around and controlling agents; the Super key.
+;;   joystick Claude 69     move the cursor to *claude-repl:claude-69*
 ;;                          (also codex, kimi, openai, zai; `voxterm-focus')
-;;   Emacs pin Codex 23     pin dictation there (`voxterm-pin'); Emacs unpin
-;;   Emacs frame 30         show frame F30 on this terminal (switches the
+;;   joystick pin Codex 23  pin dictation there (`voxterm-pin'); joystick unpin
+;;   joystick frame 30      show frame F30 on this terminal (switches the
 ;;                          tmux client from this frame's session to F30's)
-;;   Emacs other window / split right / split below / one window /
-;;         close window / other frame
-;;   Emacs page up / page down / top / bottom
-;;   Emacs run <words>      M-x with the words as initial input, for anything
-;;                          not covered above ("Emacs run magit status")
+;;   joystick other window / split right / split below / one window /
+;;            close window / other frame
+;;   joystick page up / page down / top / bottom
+;;   joystick run <words>   M-x with the words as initial input
+;;   joystick <key>         whatever s-<key> is bound to: "joystick six" is s-6
 ;;
-;; Numbers may be digits or words ("sixty nine").  Text that starts with the
-;; wake word but matches no command is inserted as ordinary dictation, so a
-;; sentence like "Emacs is slow today" is never swallowed.  Every attempt is
-;; logged in *voxterm-commands*.
+;; LIZARD -- the Mojira ※ prompt (futon4/dev/mojira-dispatch.el); the Hyper key.
+;;   lizard <code>          the Mojira shortcode, spoken: "lizard six docs" is
+;;                          ※ 6 d, "lizard Claude nine" ※ c 9, "lizard codex
+;;                          last" ※ x l, "lizard one" ※ 1 (futon1).  H-6 d
+;;                          types the same code.
+;;
+;; Both words were picked because Joe never says them in dictation (0 of 887
+;; dictated turns to 2026-12-28, against 72 for "Emacs", the old wake word).
+;; So a wake word followed by something that is no command is shown as not
+;; understood and logged, never inserted.  Numbers may be digits or words
+;; ("sixty nine").  Every attempt is logged in *voxterm-commands*.
 ;;
 ;; The idea comes from emacslisten.org (phony.el), whose grammar runs on the
 ;; Talon recognizer; here the recognizer is free-form (Parakeet/whisper), so
@@ -36,9 +45,17 @@
   :prefix "voxterm-commands-")
 
 (defcustom voxterm-commands-wake-words
-  '("emacs" "e max" "emax" "imacs" "e-max" "e macs" "e-macs" "emacs's")
-  "Words that open a command, as the recognizers render \"Emacs\"."
-  :type '(repeat string))
+  '((joystick "joystick" "joy stick" "joysticks" "joy sticks" "joystick's")
+    (lizard "lizard" "lizards" "lizard's" "lizzard" "lizzards"))
+  "Wake words: (AREA FORM...), with the forms the recognizers produce.
+AREA `joystick' reads `voxterm-commands--table' and the Super keys;
+AREA `lizard' reads Mojira shortcodes, as the Hyper keys do."
+  :type '(alist :key-type symbol :value-type (repeat string)))
+
+;; Until 2026-12-28 the value was a flat list of forms of "emacs"; an Emacs that
+;; loaded that version keeps it across a reload, since defcustom does not reset.
+(when (stringp (car-safe voxterm-commands-wake-words))
+  (custom-reevaluate-setting 'voxterm-commands-wake-words))
 
 (defcustom voxterm-commands-agent-kinds '("claude" "codex" "kimi" "openai" "zai")
   "Agent kinds whose REPL buffers are named *KIND-repl:KIND-N*."
@@ -82,11 +99,13 @@
     (string-join (voxterm-commands--numbers (split-string s "[ -]+" t)) " ")))
 
 (defun voxterm-commands--strip-wake (norm)
-  "Return NORM without its leading wake word, or nil if it has none."
-  (seq-some (lambda (w)
-              (let ((w (voxterm-commands--normalize w)))
-                (and (string-prefix-p (concat w " ") (concat norm " "))
-                     (string-trim (substring norm (length w))))))
+  "Return (AREA . REST) if NORM starts with a wake word, else nil."
+  (seq-some (lambda (area)
+              (seq-some (lambda (w)
+                          (let ((w (voxterm-commands--normalize w)))
+                            (and (string-prefix-p (concat w " ") (concat norm " "))
+                                 (cons (car area) (string-trim (substring norm (length w)))))))
+                        (cdr area)))
             voxterm-commands-wake-words))
 
 (defvar voxterm-commands--table
@@ -187,6 +206,115 @@ phone, in voxmic.el, calling teletype.  Remove this function then."
                      (call-interactively #'execute-extended-command))))
     (format "M-x %s" initial)))
 
+
+(defconst voxterm-commands--letter-words
+  '(("a" . "a") ("ay" . "a") ("bee" . "b") ("be" . "b") ("b" . "b")
+    ("see" . "c") ("sea" . "c") ("c" . "c") ("dee" . "d") ("d" . "d")
+    ("e" . "e") ("ee" . "e") ("eff" . "f") ("f" . "f") ("gee" . "g") ("g" . "g")
+    ("aitch" . "h") ("h" . "h") ("i" . "i") ("eye" . "i") ("jay" . "j") ("j" . "j")
+    ("kay" . "k") ("k" . "k") ("el" . "l") ("ell" . "l") ("l" . "l")
+    ("em" . "m") ("m" . "m") ("en" . "n") ("n" . "n") ("oh" . "o") ("o" . "o")
+    ("pee" . "p") ("pea" . "p") ("p" . "p") ("queue" . "q") ("cue" . "q") ("q" . "q")
+    ("ar" . "r") ("are" . "r") ("r" . "r") ("ess" . "s") ("s" . "s")
+    ("tee" . "t") ("tea" . "t") ("t" . "t") ("you" . "u") ("u" . "u")
+    ("vee" . "v") ("v" . "v") ("double u" . "w") ("w" . "w") ("ex" . "x") ("x" . "x")
+    ("why" . "y") ("y" . "y") ("zee" . "z") ("zed" . "z") ("z" . "z"))
+  "Spoken letter names, as the recognizers write them.")
+
+(defconst voxterm-commands--mojira-words
+  '(("claude" . "c") ("clod" . "c") ("cloud" . "c") ("codex" . "x") ("codecs" . "x")
+    ("zai" . "z") ("kimi" . "k") ("last" . "l") ("docs" . "d") ("doc" . "d")
+    ("documents" . "d") ("readme" . "d") ("holes" . "h") ("hole" . "h")
+    ("missions" . "m") ("mission" . "m") ("technotes" . "t") ("tech notes" . "t")
+    ("notes" . "t") ("scripts" . "s") ("script" . "s") ("patterns" . "p")
+    ("repo" . "r") ("help" . "?") ("question mark" . "?") ("question" . "?")
+    ("futon" . nil) ("photon" . nil) ("fu ton" . nil))
+  "Spoken words for Mojira shortcode parts; nil drops the word (\"futon six\").")
+
+(defun voxterm-commands--spoken-tokens (rest table)
+  "Read REST (normalized words) as key tokens using TABLE, then letter names.
+Return the list of tokens, or nil if some word is neither."
+  (let ((words (split-string rest " " t)) out (ok t))
+    (while (and ok words)
+      (let* ((two (and (cdr words) (concat (car words) " " (cadr words))))
+             (hit (or (and two (assoc two table))
+                      (and two (assoc two voxterm-commands--letter-words))))
+             (one (or (assoc (car words) table) (assoc (car words) voxterm-commands--letter-words))))
+        (cond
+         (hit (when (cdr hit) (push (cdr hit) out)) (setq words (cddr words)))
+         (one (when (cdr one) (push (cdr one) out)) (setq words (cdr words)))
+         ((string-match-p "\\`[0-9]+\\'" (car words)) (push (car words) out) (setq words (cdr words)))
+         (t (setq ok nil)))))
+    (and ok out (nreverse out))))
+
+(defun voxterm-commands-mojira-resolve (tokens codes)
+  "The Mojira code TOKENS name, given the complete CODES.
+Spoken codes come apart where typed ones do not (\"three c\" for 3c), so
+try each way of joining a number to the letter after it, and prefer the
+first that is a complete code; otherwise TOKENS joined by spaces."
+  (let* ((plain (string-join tokens " "))
+         (variants (list plain)))
+    (let ((i 0))
+      (while (< (1+ i) (length tokens))
+        (when (and (string-match-p "\\`[0-9]+\\'" (nth i tokens))
+                   (string-match-p "\\`[a-z]\\'" (nth (1+ i) tokens)))
+          (push (string-join (append (seq-take tokens i)
+                                     (list (concat (nth i tokens) (nth (1+ i) tokens)))
+                                     (seq-drop tokens (+ i 2)))
+                             " ")
+                variants))
+        (setq i (1+ i))))
+    (or (seq-find (lambda (v) (member v codes)) (reverse variants)) plain)))
+
+(defun voxterm-commands-parse (text)
+  "Return (FUNCTION . ARGS) for command TEXT, `(not-understood AREA REST)' when
+TEXT opens with a wake word and names no command, or nil if it is dictation."
+  (let* ((woke (voxterm-commands--strip-wake (voxterm-commands--normalize text)))
+         (area (car woke))
+         (rest (cdr woke))
+         (kinds (regexp-opt voxterm-commands-agent-kinds)))
+    (when (and woke (<= (length (split-string rest)) voxterm-commands-max-words))
+      (or
+       (pcase area
+         ('joystick
+          (or (seq-some
+               (lambda (entry)
+                 (let ((re (string-replace "KIND" kinds (car entry))))
+                   (when (string-match re rest)
+                     (let (args (i 1))
+                       (while (match-beginning i)
+                         (push (match-string i rest) args)
+                         (setq i (1+ i)))
+                       (cons (cdr entry) (nreverse args))))))
+               voxterm-commands--table)
+              (let ((tokens (voxterm-commands--spoken-tokens rest nil)))
+                (and tokens (null (cdr tokens)) (= 1 (length (car tokens)))
+                     (list 'voxterm-commands--super (car tokens))))))
+         ('lizard
+          (let ((tokens (voxterm-commands--spoken-tokens rest voxterm-commands--mojira-words)))
+            (and tokens (list 'voxterm-commands--mojira tokens)))))
+       (list 'not-understood area rest)))))
+
+(defun voxterm-commands--super (key)
+  "Run what s-KEY is bound to, so \"joystick KEY\" and the key do one thing."
+  (let ((cmd (key-binding (kbd (concat "s-" key)))))
+    (unless (commandp cmd) (user-error "s-%s is not bound" key))
+    (call-interactively cmd)
+    (format "s-%s" key)))
+
+(declare-function mojira-dispatch "mojira-dispatch")
+(declare-function mojira--all-codes "mojira-dispatch")
+(declare-function mojira--load-table "mojira-dispatch")
+
+(defun voxterm-commands--mojira (tokens)
+  "Run the Mojira shortcode spoken as TOKENS, as ※ would."
+  (unless (fboundp 'mojira-dispatch)
+    (user-error "mojira-dispatch.el is not loaded"))
+  (mojira--load-table)
+  (let ((code (voxterm-commands-mojira-resolve tokens (mojira--all-codes))))
+    (mojira-dispatch code)
+    (format "※ %s" code)))
+
 (defun voxterm-commands--log (fmt &rest args)
   (let ((s (apply #'format fmt args)))
     (with-current-buffer (get-buffer-create "*voxterm-commands*")
@@ -194,31 +322,19 @@ phone, in voxmic.el, calling teletype.  Remove this function then."
       (insert (format-time-string "%F %T ") s "\n"))
     s))
 
-(defun voxterm-commands-parse (text)
-  "Return (FUNCTION . ARGS) for command TEXT, or nil if it is not one."
-  (let ((rest (voxterm-commands--strip-wake (voxterm-commands--normalize text)))
-        (kinds (regexp-opt voxterm-commands-agent-kinds)))
-    (when (and rest (not (string-empty-p rest))
-               (<= (length (split-string rest)) voxterm-commands-max-words))
-      (seq-some
-       (lambda (entry)
-         (let ((re (string-replace "KIND" kinds (car entry))))
-           (when (string-match re rest)
-             (let (args (i 1))
-               (while (match-beginning i)
-                 (push (match-string i rest) args)
-                 (setq i (1+ i)))
-               (cons (cdr entry) (nreverse args))))))
-       voxterm-commands--table))))
-
 (defun voxterm-commands-dispatch (text)
-  "Run TEXT if it is a command; return a description, or nil if it is not."
+  "Run TEXT if it is a command; return a description, or nil if it is dictation.
+TEXT that opens with a wake word is never dictation: if it names no
+command, it is reported as not understood and nothing is inserted."
   (let ((parsed (voxterm-commands-parse text)))
-    (if (not parsed)
-        (progn
-          (when (voxterm-commands--strip-wake (voxterm-commands--normalize text))
-            (voxterm-commands--log "not a command, inserted as text: %S" text))
-          nil)
+    (cond
+     ((not parsed) nil)
+     ((eq (car parsed) 'not-understood)
+      (let ((desc (format "%s: not understood: %S" (nth 1 parsed) (nth 2 parsed))))
+        (voxterm-commands--log "%s (heard %S)" desc text)
+        (message "%s" desc)
+        desc))
+     (t
       (condition-case err
           (let* ((fn (car parsed))
                  (result (if (and (commandp fn) (null (cdr parsed)))
@@ -233,12 +349,37 @@ phone, in voxmic.el, calling teletype.  Remove this function then."
          (let ((desc (format "voice command %S failed: %s" text (error-message-string err))))
            (voxterm-commands--log "%s" desc)
            (message "%s" desc)
-           desc))))))
+           desc)))))))
 
 (defun voxterm-commands--around-insert (orig text &optional submit)
   "Run TEXT as a command if it is one; otherwise insert it with ORIG."
   (or (voxterm-commands-dispatch text)
       (funcall orig text submit)))
+
+;; Super keys: the typed side of "joystick".  "joystick <key>" runs s-<key>
+;; (`voxterm-commands--super'), so a binding added here is spoken too.
+;; s-0..s-9 stay Joe's emoji keys from init.el.
+(defcustom voxterm-commands-super-keys
+  '(("o" . other-window)
+    ("a" . voxterm-focus)
+    ("p" . voxterm-pin)
+    ("u" . voxterm-unpin)
+    ("m" . voxterm-toggle-microphone)
+    ("s" . voxterm-toggle-speaking)
+    ("v" . voxterm-voice-conversation)
+    ("g" . voxterm-give-mic))
+  "(KEY . COMMAND): bound globally as s-KEY when this file loads."
+  :type '(alist :key-type string :value-type function))
+
+(dolist (f '(voxterm-focus voxterm-pin voxterm-unpin voxterm-toggle-microphone
+             voxterm-toggle-speaking voxterm-voice-conversation voxterm-give-mic))
+  (unless (fboundp f)
+    (autoload f (expand-file-name "voxterm" (file-name-directory
+                                             (or load-file-name buffer-file-name default-directory)))
+      nil t)))
+
+(dolist (k voxterm-commands-super-keys)
+  (global-set-key (kbd (concat "s-" (car k))) (cdr k)))
 
 (declare-function voxterm-focus "voxterm")
 (declare-function voxterm--target-window "voxterm")
