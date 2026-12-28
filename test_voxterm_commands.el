@@ -29,6 +29,10 @@
 (check "Joystick six." '(voxterm-commands--super "6"))
 (check "Joystick one" '(voxterm-commands--super "1"))
 (check "Joystick oh" '(voxterm-commands--super "o"))
+;; the key list: s-h
+(check "Joystick h." '(voxterm-commands--super "h"))
+(check "Joystick aitch" '(voxterm-commands--super "h"))
+(check "Joystick help" '(voxterm-keys))
 ;; lizard: Mojira codes, spoken
 (check "Lizard one." '(voxterm-commands--mojira ("1")))
 (check "Lizard six docs" '(voxterm-commands--mojira ("6" "d")))

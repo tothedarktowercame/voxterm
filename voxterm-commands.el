@@ -17,6 +17,8 @@
 ;;   joystick page up / page down / top / bottom
 ;;   joystick run <words>   M-x with the words as initial input
 ;;   joystick <key>         whatever s-<key> is bound to: "joystick six" is s-6
+;;   joystick h / help      s-h: a transient listing every Super and Hyper key
+;;                          (voxterm-keys.el)
 ;;
 ;; LIZARD -- the Mojira ※ prompt (futon4/dev/mojira-dispatch.el); the Hyper key.
 ;;   lizard <code>          the Mojira shortcode, spoken: "lizard six docs" is
@@ -124,6 +126,7 @@ AREA `lizard' reads Mojira shortcodes, as the Hyper keys do."
     ("\\`page down\\'" . scroll-up-command)
     ("\\`\\(?:top\\|go to top\\)\\'" . beginning-of-buffer)
     ("\\`\\(?:bottom\\|go to bottom\\|end\\)\\'" . end-of-buffer)
+    ("\\`\\(?:help\\|keys\\|key list\\)\\'" . voxterm-keys)
     ("\\`\\(?:run\\|meta x\\|m x\\) \\(.+\\)\\'" . voxterm-commands--run))
   "Command patterns, tried in order.  KIND stands for the agent kinds.
 The value is a command (called interactively) or a function of the
@@ -359,7 +362,7 @@ command, it is reported as not understood and nothing is inserted."
 ;; Super keys: the typed side of "joystick".  "joystick <key>" runs s-<key>
 ;; (`voxterm-commands--super'), so a binding added here is spoken too.
 ;; s-0..s-9 stay Joe's emoji keys from init.el.
-(defcustom voxterm-commands-super-keys
+(defconst voxterm-commands--super-defaults
   '(("o" . other-window)
     ("a" . voxterm-focus)
     ("p" . voxterm-pin)
@@ -367,9 +370,17 @@ command, it is reported as not understood and nothing is inserted."
     ("m" . voxterm-toggle-microphone)
     ("s" . voxterm-toggle-speaking)
     ("v" . voxterm-voice-conversation)
-    ("g" . voxterm-give-mic))
-  "(KEY . COMMAND): bound globally as s-KEY when this file loads."
+    ("g" . voxterm-give-mic)
+    ("h" . voxterm-keys))
+  "The built-in Super keys.  A constant, so a reload of this file updates them.")
+
+(defcustom voxterm-commands-super-extra nil
+  "Your own (KEY . COMMAND) Super keys, bound as s-KEY after the built-in ones."
   :type '(alist :key-type string :value-type function))
+
+(defun voxterm-commands-super-keys ()
+  "Every (KEY . COMMAND) this file binds as s-KEY."
+  (append voxterm-commands--super-defaults voxterm-commands-super-extra))
 
 (dolist (f '(voxterm-focus voxterm-pin voxterm-unpin voxterm-toggle-microphone
              voxterm-toggle-speaking voxterm-voice-conversation voxterm-give-mic))
@@ -378,7 +389,12 @@ command, it is reported as not understood and nothing is inserted."
                                              (or load-file-name buffer-file-name default-directory)))
       nil t)))
 
-(dolist (k voxterm-commands-super-keys)
+(unless (fboundp 'voxterm-keys)
+  (autoload 'voxterm-keys (expand-file-name "voxterm-keys" (file-name-directory
+                                                           (or load-file-name buffer-file-name default-directory)))
+    nil t))
+
+(dolist (k (voxterm-commands-super-keys))
   (global-set-key (kbd (concat "s-" (car k))) (cdr k)))
 
 (declare-function voxterm-focus "voxterm")
