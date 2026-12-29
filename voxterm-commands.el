@@ -48,7 +48,9 @@
 
 (defcustom voxterm-commands-wake-words
   '((joystick "joystick" "joy stick" "joysticks" "joy sticks" "joystick's")
-    (lizard "lizard" "lizards" "lizard's" "lizzard" "lizzards"))
+    (lizard "lizard" "lizards" "lizard's" "lizzard" "lizzards"
+            ;; Joe 2026-12-29: "lizard" is sometimes heard as "blizzard".
+            "blizzard" "blizzards" "blizzard's"))
   "Wake words: (AREA FORM...), with the forms the recognizers produce.
 AREA `joystick' reads `voxterm-commands--table' and the Super keys;
 AREA `lizard' reads Mojira shortcodes, as the Hyper keys do."

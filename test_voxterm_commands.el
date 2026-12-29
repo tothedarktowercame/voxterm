@@ -42,6 +42,9 @@
 (check "Lizard three see missions" '(voxterm-commands--mojira ("3" "c" "m")))
 (check "Lizard F37." '(voxterm-commands--mojira ("f" "37")))
 (check "Lizards p." '(voxterm-commands--mojira ("p")))
+;; "lizard" misheard as "blizzard" is the same wake word
+(check "Blizzard six docs" '(voxterm-commands--mojira ("6" "d")))
+(check "Blizzard, Claude nine." '(voxterm-commands--mojira ("c" "9")))
 ;; "lizard one" and "joystick one" differ
 (check "Lizard one" '(voxterm-commands--mojira ("1")))
 ;; a wake word with no command: reported, not inserted
