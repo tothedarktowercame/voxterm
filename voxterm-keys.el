@@ -50,7 +50,9 @@
   (let* ((key (concat "s-" (char-to-string last-command-event)))
          (cmd (lookup-key global-map (kbd key))))
     (if (commandp cmd)
-        (call-interactively cmd)
+        (if (fboundp 'voxterm-commands-call-at-input)
+            (voxterm-commands-call-at-input cmd)
+          (call-interactively cmd))
       (user-error "%s is not bound" key))))
 
 (defun voxterm-keys--super-children (_)

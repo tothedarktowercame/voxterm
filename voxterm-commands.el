@@ -126,7 +126,9 @@ be inserted, is still unsent, and arrived within this many seconds."
                         (cdr area)))
             voxterm-commands-wake-words))
 
-(defvar voxterm-commands--table
+;; A defconst, so a reload takes a changed table (a defvar kept the old one
+;; and "help" was not understood after the 2026-12-29 reload).
+(defconst voxterm-commands--table
   `(("\\`\\(?:talk to \\|go to \\|focus \\)?\\(KIND\\) \\([0-9]+\\)\\'"
      . voxterm-commands--focus)
     ("\\`pin \\(KIND\\) \\([0-9]+\\)\\'" . voxterm-commands--pin)
@@ -314,12 +316,39 @@ TEXT opens with a wake word and names no command, or nil if it is dictation."
             (and tokens (list 'voxterm-commands--mojira tokens)))))
        (list 'not-understood area rest)))))
 
+(defun voxterm-commands-call-at-input (cmd)
+  "Call CMD interactively, at the input line if point is in a REPL's transcript.
+A key that inserts (s-1 inserts a fruit) fails on the read-only
+transcript, where scrolling back leaves point; dictation goes to the
+input line for the same reason."
+  (when (and (fboundp 'voxterm--repl-prompt-p) (voxterm--repl-prompt-p)
+             (< (point) (point-max))
+             (get-text-property (point) 'read-only))
+    (goto-char (point-max)))
+  (call-interactively cmd))
+
 (defun voxterm-commands--super (key)
   "Run what s-KEY is bound to, so \"lizard KEY\" and the key do one thing."
   (let ((cmd (key-binding (kbd (concat "s-" key)))))
     (unless (commandp cmd) (user-error "s-%s is not bound" key))
-    (call-interactively cmd)
+    (voxterm-commands-call-at-input cmd)
     (format "s-%s" key)))
+
+(defun voxterm-commands--in-target (thunk)
+  "Call THUNK with the dictation target window selected.
+A spoken command arrives through the Emacs server, where the current
+buffer is the hidden server buffer: on 2026-12-29 \"lizard one\" put its
+cherry there.  If THUNK leaves the selection alone, the window selected
+before is selected again; a command that moves to another window keeps
+its move."
+  (let ((win (and (fboundp 'voxterm--target-window) (voxterm--target-window)))
+        (before (selected-window)))
+    (if (not (window-live-p win))
+        (funcall thunk)
+      (select-window win 'norecord)
+      (prog1 (with-current-buffer (window-buffer win) (funcall thunk))
+        (when (and (eq (selected-window) win) (window-live-p before))
+          (select-window before 'norecord))))))
 
 (declare-function mojira-dispatch "mojira-dispatch")
 (declare-function mojira--all-codes "mojira-dispatch")
@@ -356,9 +385,11 @@ command, it is reported as not understood and nothing is inserted."
      (t
       (condition-case err
           (let* ((fn (car parsed))
-                 (result (if (and (commandp fn) (null (cdr parsed)))
-                             (progn (call-interactively fn) fn)
-                           (apply fn (cdr parsed))))
+                 (result (voxterm-commands--in-target
+                          (lambda ()
+                            (if (and (commandp fn) (null (cdr parsed)))
+                                (progn (call-interactively fn) fn)
+                              (apply fn (cdr parsed))))))
                  (desc (format "voice command %S -> %s %s" text fn
                                (if (stringp result) result ""))))
             (voxterm-commands--log "%s" desc)

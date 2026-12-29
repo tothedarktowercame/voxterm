@@ -105,4 +105,29 @@
     (voxterm-commands--around-insert orig "Sent text." t)
     (voxterm-commands--around-insert orig "Lizard split right.")
     (check-flow "after a submitted chunk: a command" '(("Lizard split right.") ("Sent text.")))))
+;; A spoken Super key acts in the dictation target, not in whatever buffer
+;; is current when the command arrives (the server buffer, 2026-12-29).
+(let ((target (generate-new-buffer "target")) (elsewhere (generate-new-buffer "elsewhere")))
+  (set-window-buffer (selected-window) target)
+  (global-set-key (kbd "s-1") (lambda () (interactive) (insert "CHERRY")))
+  (with-current-buffer elsewhere
+    (voxterm-commands-dispatch "Lizard one."))
+  (let ((got (list (with-current-buffer target (buffer-string))
+                   (with-current-buffer elsewhere (buffer-string))))
+        (want '("CHERRY" "")))
+    (unless (equal got want) (setq failures (1+ failures)))
+    (princ (format "%s spoken s-1 inserts in the target: %S\n"
+                   (if (equal got want) "PASS" "FAIL") got))))
+;; In a REPL with point on the read-only transcript, the key acts at the input line.
+(with-temp-buffer
+  (insert (propertize "transcript " 'read-only t 'rear-nonsticky t))
+  (let ((inhibit-read-only t)) (insert "input"))
+  (goto-char (point-min))
+  (cl-letf (((symbol-function 'voxterm--repl-prompt-p) (lambda (&optional _) t)))
+    (let ((inhibit-read-only nil))
+      (voxterm-commands-call-at-input (lambda () (interactive) (insert "X")))))
+  (let ((got (buffer-string)) (want "transcript inputX"))
+    (unless (equal got want) (setq failures (1+ failures)))
+    (princ (format "%s key at the input line when point is in the transcript: %S\n"
+                   (if (equal got want) "PASS" "FAIL") got))))
 (kill-emacs (if (> failures 0) 1 0))
