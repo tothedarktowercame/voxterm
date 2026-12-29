@@ -86,12 +86,15 @@ Raise it if room noise opens segments; lower it if first syllables are lost."
 
 (defcustom voxmic-wake-words
   '("joystick" "joy stick" "joysticks" "joy sticks" "joystick's"
-    "lizard" "lizards" "lizard's" "lizzard" "lizzards")
+    "lizard" "lizards" "lizard's" "lizzard" "lizzards"
+    "blizzard" "blizzards" "blizzard's")
   "Words that open a spoken command (voxterm-commands.el on Zone).
-Keep in step with `voxterm-commands-wake-words' there: joystick for
-moving around and agents (Super), lizard for Mojira codes (Hyper).
-A segment that starts with one, and is at most `voxmic-command-max-words'
-long, is sent at once instead of joining the dictation buffer."
+Keep in step with `voxterm-commands-wake-words' there: lizard for
+moving around and agents (Super), joystick for Mojira codes (Hyper).
+A segment that starts with one, is at most `voxmic-command-max-words'
+long, and arrives while the dictation buffer is empty is sent at once
+instead of joining the buffer.  With text waiting, the segment is part of
+that dictation (Joe, 2026-12-29: a wake word counts only at the start)."
   :type '(repeat string))
 
 (defcustom voxmic-command-max-words 9
@@ -414,7 +417,8 @@ in the input line, not sent."
   "Apply the page's rules to segment TEXT: run it as a command, buffer
 it, drop it, or send."
   (setq text (string-trim (or text "")))
-  (if (and (equal voxmic-sink "emacs") (voxmic--command-p text))
+  (if (and (equal voxmic-sink "emacs") (string-empty-p voxmic--pending)
+           (voxmic--command-p text))
       (voxmic--command text)
     (voxmic--heard-dictation text)))
 

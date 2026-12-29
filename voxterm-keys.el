@@ -1,15 +1,15 @@
 ;;; voxterm-keys.el --- s-h: a transient listing the Super and Hyper keys  -*- lexical-binding: t -*-
 
-;; Joe, 2026-12-28: "a joystick h command that brings up a transient with all
+;; Joe, 2026-12-28: "a lizard h command that brings up a transient with all
 ;; shortcodes for both s- and H- explained and annotated accordingly".
 ;;
-;; s-h (or "joystick h", "joystick help") opens it.  Both columns are read
+;; s-h (or "lizard h", "lizard help") opens it.  Both columns are read
 ;; from the live tables each time, so a key or code added later shows up
 ;; without editing this file:
 ;;
-;;   Super / joystick   `voxterm-commands-super-keys' and s-0..s-9, as bound
+;;   Super / lizard   `voxterm-commands-super-keys' and s-0..s-9, as bound
 ;;                      in `global-map'.  Press the key (without Super) to run it.
-;;   Hyper / lizard     the Mojira shortcodes (futon4/dev/mojira-codes.json,
+;;   Hyper / joystick     the Mojira shortcodes (futon4/dev/mojira-codes.json,
 ;;                      the ~/code allowlist, the open agent REPLs), one row
 ;;                      per first character.  Press H-<char> to open ※ with
 ;;                      it typed, exactly as H-<char> does outside.
@@ -134,17 +134,17 @@
   (concat "after a repo:  "
           (mapconcat (lambda (k) (format "%s %s" (car k) (cadr k)))
                      (bound-and-true-p mojira-kinds) " · ")
-          " · l the last file there      e.g. H-6 d  (lizard six docs)"))
+          " · l the last file there      e.g. H-6 d  (joystick six docs)"))
 
 ;;;###autoload (autoload 'voxterm-keys "voxterm-keys" nil t)
 (transient-define-prefix voxterm-keys ()
-  "The Super (joystick) and Hyper (lizard, ※) keys, read from their live tables."
+  "The Super (lizard) and Hyper (joystick, ※) keys, read from their live tables."
   [:description
-   (lambda () "Super = joystick <key>: press the key here to run it")
+   (lambda () "Super = lizard <key>: press the key here to run it")
    :class transient-column
    :setup-children voxterm-keys--super-children]
   [:description
-   (lambda () (concat "Hyper = lizard <code> = ※ <code>: press H-<char> to start the code\n"
+   (lambda () (concat "Hyper = joystick <code> = ※ <code>: press H-<char> to start the code\n"
                       (voxterm-keys--kinds-line)))
    :class transient-column
    :setup-children voxterm-keys--hyper-children])

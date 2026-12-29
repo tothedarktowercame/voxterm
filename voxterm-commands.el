@@ -1,29 +1,30 @@
-;;; voxterm-commands.el --- spoken commands for voxterm: joystick and lizard  -*- lexical-binding: t -*-
+;;; voxterm-commands.el --- spoken commands for voxterm: lizard and joystick  -*- lexical-binding: t -*-
 
 ;; Dictation that starts with a wake word is a command for this Emacs instead
 ;; of text to insert.  It runs where dictation would otherwise land, through
 ;; `voxterm-insert', so every voxterm client (the browser page and the phone's
 ;; voxmic.el) gets the same commands.  There are two wake words, one per key
-;; modifier (Joe, 2026-12-28), so the spoken and typed forms read one table:
+;; modifier (Joe, 2026-12-28; he swapped the two words on 2026-12-29), so the
+;; spoken and typed forms read one table:
 ;;
-;; JOYSTICK -- moving around and controlling agents; the Super key.
-;;   joystick Claude 69     move the cursor to *claude-repl:claude-69*
+;; LIZARD -- moving around and controlling agents; the Super key.
+;;   lizard Claude 69     move the cursor to *claude-repl:claude-69*
 ;;                          (also codex, kimi, openai, zai; `voxterm-focus')
-;;   joystick pin Codex 23  pin dictation there (`voxterm-pin'); joystick unpin
-;;   joystick frame 30      show frame F30 on this terminal (switches the
+;;   lizard pin Codex 23  pin dictation there (`voxterm-pin'); lizard unpin
+;;   lizard frame 30      show frame F30 on this terminal (switches the
 ;;                          tmux client from this frame's session to F30's)
-;;   joystick other window / split right / split below / one window /
+;;   lizard other window / split right / split below / one window /
 ;;            close window / other frame
-;;   joystick page up / page down / top / bottom
-;;   joystick run <words>   M-x with the words as initial input
-;;   joystick <key>         whatever s-<key> is bound to: "joystick six" is s-6
-;;   joystick h / help      s-h: a transient listing every Super and Hyper key
+;;   lizard page up / page down / top / bottom
+;;   lizard run <words>   M-x with the words as initial input
+;;   lizard <key>         whatever s-<key> is bound to: "lizard six" is s-6
+;;   lizard h / help      s-h: a transient listing every Super and Hyper key
 ;;                          (voxterm-keys.el)
 ;;
-;; LIZARD -- the Mojira ※ prompt (futon4/dev/mojira-dispatch.el); the Hyper key.
-;;   lizard <code>          the Mojira shortcode, spoken: "lizard six docs" is
-;;                          ※ 6 d, "lizard Claude nine" ※ c 9, "lizard codex
-;;                          last" ※ x l, "lizard one" ※ 1 (futon1).  H-6 d
+;; JOYSTICK -- the Mojira ※ prompt (futon4/dev/mojira-dispatch.el); the Hyper key.
+;;   joystick <code>          the Mojira shortcode, spoken: "joystick six docs" is
+;;                          ※ 6 d, "joystick Claude nine" ※ c 9, "joystick codex
+;;                          last" ※ x l, "joystick one" ※ 1 (futon1).  H-6 d
 ;;                          types the same code.
 ;;
 ;; Both words were picked because Joe never says them in dictation (0 of 887
@@ -46,20 +47,33 @@
   :group 'convenience
   :prefix "voxterm-commands-")
 
+;; The areas are named for the key, not the word, so the words can change.
 (defcustom voxterm-commands-wake-words
-  '((joystick "joystick" "joy stick" "joysticks" "joy sticks" "joystick's")
-    (lizard "lizard" "lizards" "lizard's" "lizzard" "lizzards"
-            ;; Joe 2026-12-29: "lizard" is sometimes heard as "blizzard".
-            "blizzard" "blizzards" "blizzard's"))
+  '((super "lizard" "lizards" "lizard's" "lizzard" "lizzards"
+           ;; Joe 2026-12-29: "lizard" is sometimes heard as "blizzard".
+           "blizzard" "blizzards" "blizzard's")
+    (hyper "joystick" "joy stick" "joysticks" "joy sticks" "joystick's"))
   "Wake words: (AREA FORM...), with the forms the recognizers produce.
-AREA `joystick' reads `voxterm-commands--table' and the Super keys;
-AREA `lizard' reads Mojira shortcodes, as the Hyper keys do."
+AREA `super' reads `voxterm-commands--table' and the Super keys;
+AREA `hyper' reads Mojira shortcodes, as the Hyper keys do.
+Until 2026-12-29 the words were the other way round."
   :type '(alist :key-type symbol :value-type (repeat string)))
 
-;; Until 2026-12-28 the value was a flat list of forms of "emacs"; an Emacs that
-;; loaded that version keeps it across a reload, since defcustom does not reset.
-(when (stringp (car-safe voxterm-commands-wake-words))
+;; An Emacs that loaded an earlier version keeps its value across a reload,
+;; since defcustom does not reset: a flat list of forms of "emacs" until
+;; 2026-12-28, then areas named `joystick' and `lizard' until 2026-12-29.
+(unless (and (assq 'super voxterm-commands-wake-words)
+             (assq 'hyper voxterm-commands-wake-words))
   (custom-reevaluate-setting 'voxterm-commands-wake-words))
+
+(defcustom voxterm-commands-continue-seconds 90
+  "A dictated chunk this soon after the last one may continue it.
+A wake word counts only at the start of an utterance (Joe, 2026-12-29:
+the words were being taken as commands in the middle of ordinary
+dictation, whenever a pause made one the first word of a chunk).  A chunk
+continues an utterance when the previous chunk ended where this one would
+be inserted, is still unsent, and arrived within this many seconds."
+  :type 'number)
 
 (defcustom voxterm-commands-agent-kinds '("claude" "codex" "kimi" "openai" "zai")
   "Agent kinds whose REPL buffers are named *KIND-repl:KIND-N*."
@@ -281,7 +295,7 @@ TEXT opens with a wake word and names no command, or nil if it is dictation."
     (when (and woke (<= (length (split-string rest)) voxterm-commands-max-words))
       (or
        (pcase area
-         ('joystick
+         ('super
           (or (seq-some
                (lambda (entry)
                  (let ((re (string-replace "KIND" kinds (car entry))))
@@ -295,13 +309,13 @@ TEXT opens with a wake word and names no command, or nil if it is dictation."
               (let ((tokens (voxterm-commands--spoken-tokens rest nil)))
                 (and tokens (null (cdr tokens)) (= 1 (length (car tokens)))
                      (list 'voxterm-commands--super (car tokens))))))
-         ('lizard
+         ('hyper
           (let ((tokens (voxterm-commands--spoken-tokens rest voxterm-commands--mojira-words)))
             (and tokens (list 'voxterm-commands--mojira tokens)))))
        (list 'not-understood area rest)))))
 
 (defun voxterm-commands--super (key)
-  "Run what s-KEY is bound to, so \"joystick KEY\" and the key do one thing."
+  "Run what s-KEY is bound to, so \"lizard KEY\" and the key do one thing."
   (let ((cmd (key-binding (kbd (concat "s-" key)))))
     (unless (commandp cmd) (user-error "s-%s is not bound" key))
     (call-interactively cmd)
@@ -356,12 +370,36 @@ command, it is reported as not understood and nothing is inserted."
            (message "%s" desc)
            desc)))))))
 
-(defun voxterm-commands--around-insert (orig text &optional submit)
-  "Run TEXT as a command if it is one; otherwise insert it with ORIG."
-  (or (voxterm-commands-dispatch text)
-      (funcall orig text submit)))
+(defvar voxterm-commands--last-chunk-time nil
+  "When the last dictated chunk was inserted as text (`float-time').")
 
-;; Super keys: the typed side of "joystick".  "joystick <key>" runs s-<key>
+(defvar voxterm--last-chunk-end)
+(declare-function voxterm--repl-prompt-p "voxterm")
+
+(defun voxterm-commands--continuing-p ()
+  "Non-nil when the next chunk would continue an unsent dictated utterance."
+  (and voxterm-commands--last-chunk-time
+       (< (- (float-time) voxterm-commands--last-chunk-time)
+          voxterm-commands-continue-seconds)
+       (bound-and-true-p voxterm--last-chunk-end)
+       (marker-buffer voxterm--last-chunk-end)
+       (let ((win (voxterm--target-window)))
+         (and (window-live-p win)
+              (eq (window-buffer win) (marker-buffer voxterm--last-chunk-end))
+              (with-selected-window win
+                ;; A REPL takes dictation at the end of its input line.
+                (= voxterm--last-chunk-end
+                   (if (voxterm--repl-prompt-p) (point-max) (point))))))))
+
+(defun voxterm-commands--around-insert (orig text &optional submit)
+  "Run TEXT as a command if it is one; otherwise insert it with ORIG.
+A chunk that continues an utterance is always text, wake word or not."
+  (or (and (not (voxterm-commands--continuing-p))
+           (voxterm-commands-dispatch text))
+      (prog1 (funcall orig text submit)
+        (setq voxterm-commands--last-chunk-time (and (not submit) (float-time))))))
+
+;; Super keys: the typed side of "lizard".  "lizard <key>" runs s-<key>
 ;; (`voxterm-commands--super'), so a binding added here is spoken too.
 ;; s-0..s-9 stay Joe's emoji keys from init.el.
 (defconst voxterm-commands--super-defaults
