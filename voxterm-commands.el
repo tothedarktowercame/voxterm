@@ -39,6 +39,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 
@@ -189,7 +190,42 @@ match strings.")
   (let ((win (and (fboundp 'voxterm--target-window) (voxterm--target-window))))
     (if (window-live-p win) (window-frame win) (selected-frame))))
 
+(defvar tt-mirror--owned-frames)
+(declare-function tt-mirror--owned-top-frame "tt-mirror-host")
+(declare-function tt-mirror--select-owned-frame "tt-mirror-host")
+
+(defun voxterm-commands--mirror-frame (n)
+  "Show the phone mirror's frame N (a string), or return nil if no mirror is attached.
+This is what C-M-N does on the phone.  N is the frame's position on the
+mirror (1 is the first), or the number in its name (43 for F43).  Asking
+for the position just past the last one makes a new frame there, as the
+key does; asking further than that is refused, since it would make
+several frames at once."
+  (when (and (fboundp 'tt-mirror--select-owned-frame)
+             (fboundp 'tt-mirror--owned-top-frame)
+             (bound-and-true-p tt-mirror--owned-frames)
+             (frame-live-p (tt-mirror--owned-top-frame)))
+    (let* ((frames tt-mirror--owned-frames)
+           (named (cl-position (concat "F" n) frames :test #'equal
+                               :key (lambda (f) (frame-parameter f 'name))))
+           (number (string-to-number n))
+           (position (cond (named (1+ named))
+                           ((<= 1 number (min 9 (1+ (length frames)))) number)
+                           (t (user-error "The phone shows %d frame%s; say a number up to %d"
+                                          (length frames) (if (= 1 (length frames)) "" "s")
+                                          (min 9 (1+ (length frames))))))))
+      ;; The mirror's own function insists on being called from its tty.
+      (select-frame (tt-mirror--owned-top-frame) 'norecord)
+      (tt-mirror--select-owned-frame position)
+      (format "phone frame %d (%s)" position
+              (frame-parameter (selected-frame) 'name)))))
+
 (defun voxterm-commands--frame (n)
+  "Show frame N: on the phone mirror if one is attached, else through tmux."
+  (or (voxterm-commands--mirror-frame n)
+      (voxterm-commands--tmux-frame n)))
+
+(defun voxterm-commands--tmux-frame (n)
   "Show frame FN on the terminal that shows the frame being looked at.
 Each frame here is an emacsclient in its own tmux session (eg), and a
 phone or desk terminal shows one session through mosh.  Selecting
@@ -318,7 +354,13 @@ TEXT opens with a wake word and names no command, or nil if it is dictation."
                      (list 'voxterm-commands--super (car tokens))))))
          ('hyper
           (let ((tokens (voxterm-commands--spoken-tokens rest voxterm-commands--mojira-words)))
-            (and tokens (list 'voxterm-commands--mojira tokens)))))
+            (cond
+             ;; "joystick F2": frame 2 (Joe, 2026-12-29), as C-M-2 on the
+             ;; phone.  No Mojira code is f followed by a number.
+             ((and (= (length tokens) 2) (equal (car tokens) "f")
+                   (string-match-p "\\`[0-9]+\\'" (cadr tokens)))
+              (list 'voxterm-commands--frame (cadr tokens)))
+             (tokens (list 'voxterm-commands--mojira tokens))))))
        (list 'not-understood area rest)))))
 
 (defvar voxterm-speak-stream)
