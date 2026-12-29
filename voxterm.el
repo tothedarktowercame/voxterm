@@ -81,9 +81,26 @@ later dictation."
 (add-function :after after-focus-change-function #'voxterm--note-focus)
 (add-hook 'pre-command-hook #'voxterm--note-key)
 
+(defun voxterm--shown-frame (frame)
+  "The frame FRAME's terminal is showing, if FRAME is on a text terminal.
+A terminal shows one frame at a time.  After a switch to another frame on
+the same terminal (C-M-2 on the phone, or \"joystick F2\"), the keystroke
+that made the switch was still read in the old frame, so `last-event-frame'
+names a frame nobody can see, and dictation went there (Joe, 2026-12-29:
+\"the text doesn't necessarily follow\")."
+  (let ((top (and (frame-live-p frame)
+                  (not (display-graphic-p frame))
+                  (ignore-errors (tty-top-frame (frame-terminal frame))))))
+    (if (and (frame-live-p top) (voxterm--usable-frame-p top)) top frame)))
+
 (defun voxterm--focus-frame ()
   "The frame the user is at: the focused frame, unless a keystroke in another
-frame happened after that frame gained focus; then `last-event-frame'."
+frame happened after that frame gained focus; then `last-event-frame'.
+Either way, the frame that terminal is showing now (`voxterm--shown-frame')."
+  (voxterm--shown-frame (voxterm--focus-frame-1)))
+
+(defun voxterm--focus-frame-1 ()
+  "The frame of the last focus report or keystroke; see `voxterm--focus-frame'."
   (let ((focused (car (filtered-frame-list
                        (lambda (f) (and (voxterm--usable-frame-p f)
                                         (eq (ignore-errors (frame-focus-state f)) t))))))
