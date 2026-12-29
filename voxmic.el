@@ -405,6 +405,8 @@ Joe's three rockets came back as \"Rock.\" and went into the buffer.")
 If Zone does not recognise a command there, the words land as text
 in the input line, not sent."
   (voxmic--log "command: %s" text)
+  ;; A spoken command interrupts a reply being read aloud (voxsay.el).
+  (when (fboundp 'voxsay-stop) (voxsay-stop))
   (voxmic--http
    "command" "route" "application/json"
    (voxmic--json-body `((text . ,text) (sink . ,voxmic-sink) (submit . :json-false)))

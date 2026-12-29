@@ -145,6 +145,11 @@ be inserted, is still unsent, and arrived within this many seconds."
     ("\\`\\(?:top\\|go to top\\)\\'" . beginning-of-buffer)
     ("\\`\\(?:bottom\\|go to bottom\\|end\\)\\'" . end-of-buffer)
     ("\\`\\(?:help\\|keys\\|key list\\)\\'" . voxterm-keys)
+    ;; Speech on and off by name (Joe, 2026-12-29); s-s toggles.
+    ("\\`\\(?:quiet\\|be quiet\\|silence\\|silent\\|mute\\|hush\\|stop talking\\|stop speaking\\)\\'"
+     . voxterm-commands--quiet)
+    ("\\`\\(?:speak\\|speak up\\|speaking\\|talk\\|unmute\\|start talking\\|start speaking\\)\\'"
+     . voxterm-commands--speak)
     ("\\`\\(?:run\\|meta x\\|m x\\) \\(.+\\)\\'" . voxterm-commands--run))
   "Command patterns, tried in order.  KIND stands for the agent kinds.
 The value is a command (called interactively) or a function of the
@@ -315,6 +320,18 @@ TEXT opens with a wake word and names no command, or nil if it is dictation."
           (let ((tokens (voxterm-commands--spoken-tokens rest voxterm-commands--mojira-words)))
             (and tokens (list 'voxterm-commands--mojira tokens)))))
        (list 'not-understood area rest)))))
+
+(defvar voxterm-speak-stream)
+(declare-function voxterm-toggle-speaking "voxterm")
+
+(defun voxterm-commands--set-speaking (on)
+  "Turn speaking of agent replies ON or off; say which it now is."
+  (unless (eq (and (bound-and-true-p voxterm-speak-stream) t) (and on t))
+    (voxterm-toggle-speaking))
+  (if on "speaking" "silent"))
+
+(defun voxterm-commands--quiet () (voxterm-commands--set-speaking nil))
+(defun voxterm-commands--speak () (voxterm-commands--set-speaking t))
 
 (defun voxterm-commands-call-at-input (cmd)
   "Call CMD interactively, at the input line if point is in a REPL's transcript.

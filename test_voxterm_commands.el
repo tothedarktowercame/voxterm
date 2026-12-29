@@ -25,6 +25,12 @@
 (check "Lizard one window" '(delete-other-windows))
 (check "Lizard page down." '(scroll-up-command))
 (check "Lizard run magit status." '(voxterm-commands--run "magit status"))
+;; speech on and off by name; s-s and s-v are the keys
+(check "Lizard quiet." '(voxterm-commands--quiet))
+(check "Lizard, be quiet." '(voxterm-commands--quiet))
+(check "Lizard speak" '(voxterm-commands--speak))
+(check "Lizard ess." '(voxterm-commands--super "s"))
+(check "Lizard vee" '(voxterm-commands--super "v"))
 ;; lizard <key> is s-<key>
 (check "Lizard six." '(voxterm-commands--super "6"))
 (check "Lizard one" '(voxterm-commands--super "1"))
@@ -130,4 +136,15 @@
     (unless (equal got want) (setq failures (1+ failures)))
     (princ (format "%s key at the input line when point is in the transcript: %S\n"
                    (if (equal got want) "PASS" "FAIL") got))))
+;; quiet and speak set the state; they do not toggle.
+(defvar voxterm-speak-stream t)
+(defvar toggles 0)
+(defun voxterm-toggle-speaking () (setq voxterm-speak-stream (not voxterm-speak-stream) toggles (1+ toggles)))
+(let ((got (list (voxterm-commands--quiet) voxterm-speak-stream
+                 (voxterm-commands--quiet) voxterm-speak-stream
+                 (voxterm-commands--speak) voxterm-speak-stream toggles))
+      (want '("silent" nil "silent" nil "speaking" t 2)))
+  (unless (equal got want) (setq failures (1+ failures)))
+  (princ (format "%s quiet twice stays quiet, speak turns it on: %S\n"
+                 (if (equal got want) "PASS" "FAIL") got)))
 (kill-emacs (if (> failures 0) 1 0))
