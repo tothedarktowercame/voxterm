@@ -532,6 +532,57 @@ A chunk that continues an utterance is always text, wake word or not."
 (declare-function voxterm-pin "voxterm")
 (declare-function voxterm-unpin "voxterm")
 
+;;;; Retract: one command, from the desk, that empties the phone's buffer
+
+(defcustom voxterm-commands-phone-host "phone2"
+  "SSH host of the phone whose Emacs runs voxmic."
+  :type 'string :group 'voxterm)
+
+(defcustom voxterm-commands-phone-emacsclient
+  "/data/data/org.gnu.emacs/lib/libemacsclient.so -s /data/data/org.gnu.emacs/cache/emacs10376/server"
+  "The emacsclient command line on the phone, socket included."
+  :type 'string :group 'voxterm)
+
+(declare-function voxterm--clear-preview "voxterm")
+
+(defun voxmic-retract ()
+  "Drop the voice text the phone has heard but not sent.
+voxmic's buffer lives in the phone's Emacs, so this calls
+`voxmic-retract' there over SSH and reports what was dropped, or
+says plainly that it failed.  (Joe 2026-12-29: one command that
+works, typed in the desk Emacs or in a mirror frame.)"
+  (interactive)
+  (let ((buf (generate-new-buffer " *voxmic-retract*")))
+    (make-process
+     :name "voxmic-retract" :buffer buf :noquery t
+     :command
+     (list "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=5"
+           voxterm-commands-phone-host
+           (concat voxterm-commands-phone-emacsclient " --eval "
+                   "'(if (fboundp (quote voxmic--set-pending))"
+                   " (let ((txt voxmic--pending)) (voxmic-retract) txt)"
+                   " (quote not-loaded))'"))
+     :sentinel
+     (lambda (proc _event)
+       (when (memq (process-status proc) '(exit signal))
+         (let ((out (with-current-buffer (process-buffer proc)
+                      (string-trim (buffer-string))))
+               (ok (and (eq (process-status proc) 'exit)
+                        (zerop (process-exit-status proc)))))
+           (kill-buffer (process-buffer proc))
+           (cond
+            ((not ok)
+             (message "voxmic-retract FAILED, nothing dropped: %s"
+                      (if (string-empty-p out) "no answer from the phone" out)))
+            ((equal out "not-loaded")
+             (message "voxmic-retract FAILED: voxmic is not loaded on the phone"))
+            (t
+             (when (fboundp 'voxterm--clear-preview)
+               (ignore-errors (voxterm--clear-preview)))
+             (if (equal out "\"\"")
+                 (message "voxmic-retract: nothing was pending")
+               (message "voxmic-retract: dropped %s" out))))))))))
+
 (with-eval-after-load 'voxterm
   (advice-add 'voxterm-insert :around #'voxterm-commands--around-insert))
 
