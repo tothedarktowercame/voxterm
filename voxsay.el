@@ -42,8 +42,11 @@
   "The espeak-ng program."
   :type 'string)
 
-(defcustom voxsay-espeak-args '("-s" "165")
-  "Extra arguments for espeak-ng, for example the speed or a voice."
+(defcustom voxsay-espeak-args '("-s" "220")
+  "Extra arguments for espeak-ng, for example the speed or a voice.
+-s is words a minute; espeak-ng's own default is 175.  Joe, 2026-12-29,
+after hearing it at 165: \"we might as well make you sound like a
+fast-talking Dalek\"."
   :type '(repeat string))
 
 (defcustom voxsay-poll-seconds 1.5
