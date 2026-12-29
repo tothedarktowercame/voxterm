@@ -75,6 +75,12 @@ class Voxplay(unittest.TestCase):
                 struct.pack_into("<I", data, data.index(b"data") + 4, size)
                 self.check_frames(data, 22050, 2, 1025, stdin=True)
 
+    def test_espeak_placeholder_length_on_a_pipe(self):
+        # espeak-ng --stdout on phone2 (2026-12-29): data size 0x7ffff000.
+        data = bytearray(wav_bytes(22050, 1, frames=501))
+        struct.pack_into("<I", data, data.index(b"data") + 4, 0x7FFFF000)
+        self.check_frames(data, 22050, 1, 501, stdin=True)
+
     def test_non_wav(self):
         self.check_error(b"this is not a WAV file", b"not a RIFF WAV")
 

@@ -241,7 +241,10 @@ static int play(wav *w) {
     ssize_t n = input(w, buf + held, want);
     if (n < 0) return -1;
     if (!n) {
-      if (!streamed) return fail("truncated WAV data");
+      /* On a pipe the writer may not know the length: espeak-ng --stdout
+         declares 0x7ffff000 bytes and sends what it has.  End of input is
+         then the end of the audio.  A file that stops short is an error. */
+      if (!streamed && w->fd != STDIN_FILENO) return fail("truncated WAV data");
       break;
     }
     if (!streamed) left -= (uint32_t)n;
