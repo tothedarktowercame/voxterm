@@ -127,12 +127,30 @@ fast-talking Dalek\"."
       (run-at-time 0.5 nil (lambda () (when (process-live-p proc)
                                         (delete-process proc)))))))
 
+(defvar voxmic--state)
+
+(defun voxsay--mic-off-p ()
+  "Non-nil when voxmic is loaded and its microphone is off."
+  (and (boundp 'voxmic--state) (eq voxmic--state 'off)))
+
 (defun voxsay--handle (reply)
-  "Speak the text in REPLY, the parsed JSON of say/next, if it has any."
+  "Speak the text in REPLY, the parsed JSON of say/next, if it has any.
+With the microphone off nothing is spoken (Joe 2026-12-29: mic off
+turns speech off); the text is taken and dropped, so it does not
+play later when the microphone comes back on."
   (let ((text (and (hash-table-p reply) (gethash "text" reply))))
     (when (and (stringp text) (not (string-empty-p (string-trim text))))
-      (voxsay--log "say (%s): %s" (or (gethash "kind" reply) "paragraph") text)
-      (voxsay-speak text))))
+      (if (voxsay--mic-off-p)
+          (voxsay--log "not spoken, the microphone is off: %s" text)
+        (voxsay--log "say (%s): %s" (or (gethash "kind" reply) "paragraph") text)
+        (voxsay-speak text)))))
+
+(defun voxsay--mic-stopped (&rest _)
+  "Stop speaking when the microphone is turned off."
+  (voxsay-stop))
+
+(with-eval-after-load 'voxmic
+  (advice-add 'voxmic-stop :after #'voxsay--mic-stopped))
 
 (defun voxsay--ask ()
   "Ask Zone for the next reply, unless one is being spoken or asked for."
