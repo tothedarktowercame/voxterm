@@ -457,6 +457,14 @@ it, drop it, or send."
           (setq voxmic--gap nil)
           (voxmic--set-pending (voxmic--join payload after))
           (voxmic--error "a segment failed to transcribe, so this was not sent; say rocket again to send what is buffered"))
+         ((and (equal voxmic-sink "emacs") (voxmic--command-p after))
+          ;; A command right after the send word opens a new utterance.
+          ;; After a clear from Emacs, Zone puts the send word in front of
+          ;; the next segment, so without this the command sat in the
+          ;; buffer unsent (Joe, 2026-12-30: "Joystick F1" did nothing).
+          (voxmic--set-pending "" t)
+          (voxmic--route payload)
+          (voxmic--command after))
          (t
           (voxmic--set-pending after (string-empty-p after))
           (voxmic--route payload))))))))
