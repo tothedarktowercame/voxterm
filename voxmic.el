@@ -623,6 +623,7 @@ it, drop it, or send."
 (defvar extra-keys-buttons)
 (defvar tt-mirror-input-mode-map)
 (defvar tt-mirror-native-input-mode-map)
+(defvar tt-mirror-native-local-prefix-map)
 
 (defun voxmic-extra-keys-setup ()
   "Add the Mic toggle to the extra-keys row.
@@ -641,7 +642,11 @@ would otherwise send it to Zone)."
     ;; [t] default, which took the Mic tap on phone2 (2026-12-24).
     (when (boundp 'tt-mirror-native-input-mode-map)
       (define-key tt-mirror-native-input-mode-map [voxmic-toggle]
-                  #'voxmic-toggle)))
+                  #'voxmic-toggle))
+    ;; A key for the same toggle: on the external screen a mouse click on the
+    ;; Mic cell never reached Emacs (phone2, 2027-01-01).
+    (when (boundp 'tt-mirror-native-local-prefix-map)
+      (define-key tt-mirror-native-local-prefix-map (kbd "m") #'voxmic-toggle)))
   (with-eval-after-load 'extra-keys
     (setq voxmic--button (seq-find (lambda (b) (equal (cdr b) [voxmic-toggle]))
                                    extra-keys-buttons))
