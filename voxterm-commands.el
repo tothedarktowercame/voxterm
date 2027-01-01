@@ -8,7 +8,7 @@
 ;; spoken and typed forms read one table:
 ;;
 ;; LIZARD -- moving around and controlling agents; the Super key.
-;;   lizard Claude 69     move the cursor to *claude-repl:claude-69*
+;;   lizard Claude 69     move the cursor to *claude-69*
 ;;                          (also codex, kimi, openai, zai; `voxterm-focus')
 ;;   lizard pin Codex 23  pin dictation there (`voxterm-pin'); lizard unpin
 ;;   lizard frame 30      show frame F30 on this terminal (switches the
@@ -77,7 +77,7 @@ be inserted, is still unsent, and arrived within this many seconds."
   :type 'number)
 
 (defcustom voxterm-commands-agent-kinds '("claude" "codex" "kimi" "openai" "zai")
-  "Agent kinds whose REPL buffers are named *KIND-repl:KIND-N*."
+  "Agent kinds whose REPL buffers are named *KIND-N* (*KIND-repl:KIND-N* before 2027)."
   :type '(repeat string))
 
 (defcustom voxterm-commands-max-words 8
@@ -157,9 +157,11 @@ The value is a command (called interactively) or a function of the
 match strings.")
 
 (defun voxterm-commands--repl (kind n)
-  (let ((name (format "*%s-repl:%s-%s*" kind kind n)))
-    (or (and (get-buffer name) name)
-        (user-error "No buffer %s" name))))
+  ;; *claude-69* since 2027-01-01; *claude-repl:claude-69* before.
+  (let ((names (list (format "*%s-%s*" kind n)
+                     (format "*%s-repl:%s-%s*" kind kind n))))
+    (or (seq-find #'get-buffer names)
+        (user-error "No buffer %s" (car names)))))
 
 (defun voxterm-commands--focus (kind n)
   (voxterm-focus (voxterm-commands--repl kind n)))
